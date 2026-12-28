@@ -1,0 +1,11 @@
+{% macro icon(name) %}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="/static/icons.svg#{{ name }}"/></svg>{% endmacro %}
+{% macro owner_options(owners, chosen=None) %}{% for o in owners %}<option value="{{ o.id }}" {{ 'selected' if o.id == chosen }}>{{ o.name }}{{ ' (' ~ o.parent_name ~ ')' if o.parent_name }}</option>{% endfor %}{% endmacro %}
+{% macro account_options(accounts, chosen=None) %}{% for a in accounts if a.type != 'deel' %}<option value="{{ a.id }}" {{ 'selected' if a.id == chosen }}>{{ a.owner_name }}: {{ a.bank }} {{ a.last4 }}</option>{% endfor %}{% endmacro %}
+{% macro tx_table(rows, boxes=False) %}
+<div class="scroll"><table><thead><tr>{% if boxes %}<th><span class="sr">Choose</span></th>{% endif %}<th>Date</th><th>Details</th><th>Account</th><th>Category</th><th class="n">Amount</th></tr></thead><tbody>
+{% for t in rows %}<tr>{% if boxes %}<td><input type="checkbox" name="id" value="{{ t.id }}" checked aria-label="{{ t.descr }}"></td>{% endif %}
+<td class="nowrap">{{ t.date|day }}</td><td class="wrap"><a href="/tx/{{ t.id }}">{{ t.descr }}</a>{% if t.msg_id %}<small>From a bank message, not confirmed</small>{% endif %}{% if t.note %}<small>{{ t.note }}</small>{% endif %}</td>
+<td class="nowrap">{{ t.owner_name }}<small>{{ t.bank }} {{ t.last4 }}</small></td>
+<td>{{ t.category }}{% if t.biz_pct %}<small>{{ 'Business' if t.biz_pct == 100 else t.biz_pct ~ '% business' }}{{ '' if t.biz_ok else ', not confirmed' }}</small>{% endif %}</td>
+<td class="n {{ 'in' if t.amount > 0 }}">{{ '+' if t.amount > 0 }}{{ t.amount|money }}</td></tr>
+{% else %}<tr><td colspan="6">Nothing here for this choice.</td></tr>{% endfor %}</tbody></table></div>{% endmacro %}

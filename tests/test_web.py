@@ -1,0 +1,242 @@
+import io
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import PASS, S
+from fourwalls.db import WrongPassphrase, verify
+from fourwalls.web import create_app
+
+BASE = "http://127.0.0.1:8484"
+PAGES = ["/", "/import", "/transactions", "/transactions?m=all&q=a%25'", "/spending", "/spending?by=week", "/spending?by=month", "/spending?by=year&part=personal", "/cash", "/business", "/charges", "/people", "/attention", "/backup", "/plan", "/tax"]
+
+
+@pytest.fixture
+def web(tmp_path):
+    app = create_app(tmp_path / "data", "secret-token")
+    with TestClient(app, base_url=BASE, headers={"origin": BASE}) as c:
+        c.get("/?t=secret-token")
+        c.app_store, c.pending = app.state.store, app.state.pending
+        yield c
+
+
+@pytest.fixture
+def ready(web):
+    assert web.post("/setup", data={"passphrase": PASS, "again": PASS}).status_code == 200
+    return web
+
+
+def upload(c, name, raw=None):
+    r = c.post("/import", files={"files": (name, raw or (S / name).read_bytes())})
+    return r.url.path
+
+
+def add(c, name, **form):
+    return c.post(upload(c, name) + "/save", data={"bank": "HDFC", "kind": "savings", "last4": "1234", "owner": "new", "new_name": "Rohan Mehta", "new_kind": "person", **form})
+
+
+def test_locked_out_without_session(tmp_path):
+    app = create_app(tmp_path / "data", "secret-token")
+    with TestClient(app, base_url=BASE) as c:
+        for p in PAGES + ["/setup"]:
+            assert c.get(p).status_code == 403
+        assert c.get("/?t=wrong").status_code == 403
+        assert c.post("/setup", data={"passphrase": PASS, "again": PASS}).status_code == 403
+
+
+def test_other_sites_are_refused(ready):
+    assert ready.post("/attention", data={"key": "x"}, headers={"origin": "https://evil.example"}).status_code == 403
+    assert ready.post("/attention", data={"key": "x"}, headers={"origin": "null"}).status_code == 403
+    assert ready.get("/", headers={"host": "evil.example"}).status_code == 403
+    assert "default-src 'none'" in ready.get("/").headers["content-security-policy"]
+
+
+def test_every_page_empty_and_full(ready):
+    for p in PAGES:
+        assert ready.get(p).status_code == 200, p
+    assert add(ready, "01_hdfc_savings.pdf").status_code == 200
+    for p in PAGES + ["/tx/1", "/?owner=1", "/?account=1", "/cash?m=2026-11", "/transactions?owner=1&kind=charge"]:
+        assert ready.get(p).status_code == 200, p
+    html = "".join(ready.get(p).text for p in PAGES)
+    assert not re.search(r"(src|href|action)=\"(https?:)?//", html)
+
+
+def test_password_file(ready):
+    path = upload(ready, "07_sbi_credit_card.pdf")
+    assert "File password" in ready.get(path).text
+    assert "did not open" in ready.post(path + "/password", data={"password": "no"}).text
+    assert "they add up" in ready.post(path + "/password", data={"password": "sample123", "remember": "on"}).text
+    ready.post(path + "/discard")
+    assert "they add up" in ready.get(upload(ready, "07_sbi_credit_card.pdf")).text
+
+
+def test_similar_name_must_be_chosen(ready):
+    add(ready, "01_hdfc_savings.pdf")
+    path = upload(ready, "06_sbi_savings.xls")
+    text = ready.get(path).text
+    assert "It looks like Rohan Mehta" in text
+    r = ready.post(path + "/save", data={"bank": "SBI", "kind": "savings", "last4": "1357", "owner": ""})
+    assert r.status_code == 400 and "Choose who" in r.text
+
+
+def test_mismatch_needs_a_tick(ready):
+    raw = (S / "04_kotak_savings.csv").read_bytes().replace(b'"9,200.00",DR', b'"9,300.00",DR')
+    path = upload(ready, "bad.csv", raw)
+    assert "does not add up" in ready.get(path).text
+    form = {"bank": "Kotak", "kind": "savings", "last4": "2468", "owner": "new", "new_name": "K", "new_kind": "person"}
+    assert ready.post(path + "/save", data=form).status_code == 400
+    assert ready.app_store.c.execute("SELECT count(*) FROM tx").fetchone()[0] == 0
+    assert ready.app_store.c.execute("SELECT count(*) FROM entities").fetchone()[0] == 0
+    assert ready.post(path + "/save", data={**form, "accept": "on"}).status_code == 200
+    assert "not fully checked" in ready.get("/attention").text
+
+
+def test_columns_are_remembered(ready):
+    raw = b"When,What,Gone,Came,Left\n01/11/2026,<script>alert(1)</script>,20.00,,80.00\n"
+    path = upload(ready, "odd.csv", raw)
+    assert "does not know this layout" in ready.get(path).text
+    r = ready.post(path + "/columns", data={"col0": "date", "col1": "desc", "col2": "debit", "col3": "credit", "col4": "balance"})
+    assert "they add up" in r.text and "<script>alert" not in r.text and "&lt;script&gt;" in r.text
+    assert "they add up" in ready.get(upload(ready, "odd2.csv", raw.replace(b"20.00,,80", b"30.00,,70"))).text
+
+
+def test_same_file_twice_and_investments(ready):
+    add(ready, "01_hdfc_savings.pdf")
+    assert "already been imported" in ready.get(upload(ready, "01_hdfc_savings.pdf")).text
+    assert "layout Fourwalls does not know" in ready.get(upload(ready, "x.csv", b"ISIN,Folio,NAV\nINE1,2,3\n")).text
+
+
+def test_business_with_new_owner(ready):
+    r = add(ready, "02_hdfc_current.xlsx", kind="current", new_name="Mehta Digital", new_kind="business", parent_name="Rohan Mehta")
+    assert r.status_code == 200
+    assert "Business of Rohan Mehta" in ready.get("/people").text
+    ids = re.findall(r'name="id" value="(\d+)"', ready.get("/business").text)
+    assert ids
+    ready.post("/business", data={"id": ids[0], "do": "personal"})
+    assert ids[0] not in re.findall(r'name="id" value="(\d+)"', ready.get("/business").text)
+
+
+def test_cash_form_receipt(ready):
+    add(ready, "01_hdfc_savings.pdf")
+    form = {"owner": "1", "date": "2026-11-16", "amount": "1,200.50", "descr": "Lunch", "category": "Food"}
+    assert ready.post("/cash", data=form, files={"receipt": ("a.png", b"\x89PNG1234")}).status_code == 200
+    t = ready.app_store.c.execute("SELECT * FROM tx WHERE src='cash'").fetchone()
+    assert t["amount"] == -120050
+    r = ready.get(f"/receipt/{t['id']}")
+    assert r.content == b"\x89PNG1234" and r.headers["content-type"] == "image/png"
+    assert ready.post("/cash", data=form, files={"receipt": ("a.html", b"<script>")}).status_code == 400
+    assert ready.post("/cash", data={**form, "amount": "abc"}).status_code == 400
+
+
+def test_backup_restore_pages(ready, tmp_path):
+    add(ready, "01_hdfc_savings.pdf")
+    out = tmp_path / "out"; out.mkdir()
+    assert "Saved fourwalls-" in ready.post("/backup", data={"folder": str(out), "daily": "on"}).text
+    raw = next(out.iterdir()).read_bytes()
+    bad = ready.post("/restore", data={"passphrase": "not the passphrase"}, files={"file": ("b", raw)})
+    assert bad.status_code == 400 and "Nothing was changed" in bad.text
+    assert ready.post("/restore", data={"passphrase": PASS}, files={"file": ("b", raw)}).status_code == 200
+    assert ready.app_store.c.execute("SELECT count(*) FROM tx").fetchone()[0] == 15
+
+
+def test_locked_after_restart_then_unlock(ready, tmp_path):
+    ready.app_store.close()
+    assert "Passphrase" in ready.get("/").text
+    assert "does not open" in ready.post("/unlock", data={"passphrase": "wrong"}).text
+    assert "Start with a statement" in ready.post("/unlock", data={"passphrase": PASS}).text
+
+
+def test_investments_and_net_worth(ready):
+    for n, data in (("01_hdfc_savings.pdf", {"owner": "new", "new_name": "Rohan Mehta", "new_kind": "person", "bank": "HDFC", "kind": "savings", "last4": "1234"}),
+                    ("13_stock_holdings.csv", {"owner": "1", "as_of": "2026-11-30"}), ("15_zerodha_tradebook.csv", {"owner": "1"}), ("12_mutual_fund_cas.pdf", {"owner": "1"})):
+        at = upload(ready, n)
+        assert ready.get(at).status_code == 200
+        r = ready.post(f"{at}/save", data=data)
+        assert r.status_code == 200, (n, r.text[-900:])
+    p = ready.get("/investments?fy=2026").text
+    for words in ("EXAMPLEIND", "Example Flexi Cap Fund", "Long term", "+₹2,560", "Matches a purchase of Example Flexi Cap Fund", "How many grams"):
+        assert words in p, words
+    assert "already been imported" in ready.get(upload(ready, "13_stock_holdings.csv")).text
+    ready.post("/investments/gold", data={"owner": 1, "day": "2026-11-06", "grams": "0.0721", "amount": "1000.0"})
+    ready.post("/investments/gold-price", data={"price": "14,000"})
+    p = ready.get("/investments").text
+    assert "How many grams" not in p and "₹1,009.40" in p
+    before = ready.get("/net-worth").text
+    p = ready.post("/net-worth", data={"owner": 1, "name": "Home loan", "kind": "loan", "amount": "5,00,000", "as_of": "2026-12-01"}).text
+    assert "-₹5,00,000" in p and p != before
+    assert ready.post("/net-worth", data={"owner": 1, "name": "x", "kind": "asset", "amount": "-5", "as_of": "2026-12-01"}).status_code == 400
+    assert "-₹4,00,000" in ready.post("/net-worth/1", data={"do": "update", "amount": "400000"}).text
+    assert "Home loan" not in ready.post("/net-worth/1", data={"do": "delete"}).text
+    ready.post("/investments/files/1/undo")
+    assert "13_stock_holdings.csv" not in ready.get("/investments").text
+
+
+def test_tax_page(ready):
+    add(ready, "01_hdfc_savings.pdf")
+    p = ready.get("/tax").text
+    assert "Incomplete estimate" in p and "First Schedule" in p
+    form = {"who": 1, "fy": "2026"}
+    p = ready.post("/tax/details", data={**form, "gross": "15,00,000", "tds": "50000"}).text
+    assert "₹14,25,000" in p and "Pay by" in p  # salary after the standard deduction
+    assert ready.post("/tax/details", data={**form, "method": "presumptive"}).status_code == 400
+    assert ready.post("/tax/details", data={**form, "fy": "1999"}).status_code == 400
+    item = {**form, "kind": "credit", "name": "TDS on fees", "on": "2026-10-01", "amount": "50000"}
+    assert "no advance tax is needed" in ready.post("/tax/items", data=item).text
+    for bad in ({"on": "2025-10-01"}, {"amount": "-5"}, {"kind": "x"}, {"who": 99}):
+        assert ready.post("/tax/items", data={**item, **bad}).status_code == 400
+    assert "TDS on fees" not in ready.post("/tax/items/1/delete", data=form).text
+
+
+def test_change_passphrase(ready, tmp_path):
+    add(ready, "01_hdfc_savings.pdf")
+    s, new = ready.app_store, "a brand new 'phrase'"
+    old_backup = s.export(tmp_path / "old.fwbackup")
+    form = {"old": PASS, "new": new, "again": new}
+    for bad in ({"old": "wrong one"}, {"again": "something else"}, {"new": "short", "again": "short"}, {"new": PASS, "again": PASS}):
+        assert ready.post("/settings/passphrase", data={**form, **bad}).status_code == 400
+        assert s.passphrase == PASS
+    assert "Passphrase changed" in ready.post("/settings/passphrase", data=form).text
+    s.set("still", "writes")  # goes to the new file, not the replaced one
+    s.close()
+    for wrong in (PASS,):
+        with pytest.raises(WrongPassphrase):
+            s.open(wrong)
+    s.open(new)
+    assert s.get("still") == "writes" and s.c.execute("SELECT count(*) FROM tx").fetchone()[0] == 15
+    verify(old_backup, PASS)
+    verify(s.export(tmp_path / "new.fwbackup"), new)
+    assert not list(s.folder.glob("*.part"))
+
+
+def test_failed_passphrase_change_keeps_everything(ready, monkeypatch):
+    add(ready, "01_hdfc_savings.pdf")
+    s = ready.app_store
+    def full(*a): raise OSError("disk full")
+    monkeypatch.setattr("fourwalls.db.verify", full)
+    with pytest.raises(OSError):
+        s.change_passphrase(PASS, "a brand new phrase")
+    s.close(); s.open(PASS)
+    assert s.c.execute("SELECT count(*) FROM tx").fetchone()[0] == 15 and not list(s.folder.glob("*.part"))
+
+
+def test_plan_page(ready):
+    assert "None found yet" in ready.get("/plan").text
+    add(ready, "01_hdfc_savings.pdf")
+    p = ready.post("/plan/budgets", data={"owner": 1, "category": "Food", "amount": "100"}).text
+    assert "Food" in ready.get("/plan?m=2026-11").text and "% used" in p
+    assert "₹200" in ready.post("/plan/budgets", data={"owner": 1, "category": "Food", "amount": "200"}).text
+    assert ready.app_store.c.execute("SELECT count(*) FROM budgets").fetchone()[0] == 1
+    for bad in ({"category": "x"}, {"amount": "-1"}, {"owner": 99}):
+        assert ready.post("/plan/budgets", data={"owner": 0, "category": "Food", "amount": "5", **bad}).status_code == 400
+    goal = {"name": "<b>Trip", "target": "1,00,000", "saved": "10000", "by_date": "2099-01-01"}
+    p = ready.post("/plan/goals", data=goal).text
+    assert "&lt;b&gt;Trip" in p and "₹90,000" in p
+    for bad in ({"by_date": "2020-01-01"}, {"target": "0"}, {"name": " "}):
+        assert ready.post("/plan/goals", data={**goal, **bad}).status_code == 400
+    assert "Reached" in ready.post("/plan/goals/1", data={"do": "update", "saved": "100000"}).text
+    assert "Trip" not in ready.post("/plan/goals/1", data={"do": "delete"}).text
+    ready.post("/plan/budgets/1/delete")
+    r = ready.get("/tax/export?who=1&fy=2026")
+    assert r.content[:2] == b"PK" and re.search(r'filename="Fourwalls-[\w-]+-2026-27\.xlsx"', r.headers["content-disposition"])
+    assert ready.get("/tax/export?who=99&fy=2026").status_code == 400

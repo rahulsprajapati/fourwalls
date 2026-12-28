@@ -1,0 +1,37 @@
+[project]
+name = "fourwalls"
+version = "0.1.0"
+description = "Private family finance for India. Everything stays on your computer."
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=51.0.1",
+    "fastapi>=0.169.1",
+    "jinja2>=3.1.6",
+    "keyring>=25.7.0",
+    "msoffcrypto-tool>=6.1.2",
+    "openpyxl>=3.1.5",
+    "pdfplumber>=0.11.11",
+    "pyobjc-framework-quartz>=13.1 ; sys_platform == 'darwin'",
+    "pyobjc-framework-vision>=13.1 ; sys_platform == 'darwin'",
+    "python-multipart>=0.0.37",
+    "pywebview>=6.2.1",
+    "sqlcipher3>=0.7.0",
+    "uvicorn>=0.58.0",
+    "xlrd>=2.0.2",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pypdf>=7.4.2",
+    "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
+    "reportlab>=5.2.0",
+]

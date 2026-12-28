@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% import "ui.html" as ui %}{% block title %}Needs attention: Fourwalls{% endblock %}
+{% block main %}<h1>Needs attention</h1>{% for i in items %}<article class="flag">{{ ui.icon('sense') }}<div><h2><a href="{{ i.link }}">{{ i.title }}</a></h2><p>{{ i.detail }}</p></div><form method="post"><input type="hidden" name="key" value="{{ i.key }}"><button class="quiet">Dismiss</button></form></article>{% else %}<p class="good">Nothing looks wrong.</p>{% endfor %}
+{% if missing %}<section><h2>Missing statements</h2><table><tbody>{% for a in missing %}<tr><td>{{ a.bank }} {{ a.last4 }}<small>{{ a.owner_name }}</small></td><td>{{ a.gaps|map('month')|join(', ') }}</td></tr>{% endfor %}</tbody></table></section>{% endif %}{% endblock %}

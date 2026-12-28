@@ -1,0 +1,17 @@
+.venv/
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+demo-data/
+Fourwalls.app/
+Fourwalls Messages.app/
+
+# Private data, wherever it is saved
+*.db
+*.db-*
+*.fwbackup
+Fourwalls-*.xlsx
+.env*
+.claude/settings.local.json

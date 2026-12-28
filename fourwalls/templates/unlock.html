@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block body %}door{% endblock %}
+{% block shell %}<main id="main" class="gate"><img src="/static/logo.svg" alt="" width="72" height="72"><h1>Fourwalls</h1>
+<form method="post" class="panel stack">{% if wrong %}<p class="warn" role="alert">That passphrase does not open Fourwalls. Try again.</p>{% endif %}
+<label>Passphrase<input type="password" name="passphrase" required autofocus autocomplete="current-password"></label>
+<label class="tick"><input type="checkbox" name="remember"> Remember it in this Mac's Keychain</label><button>Unlock</button></form></main>{% endblock %}

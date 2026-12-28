@@ -1,0 +1,28 @@
+{% extends "base.html" %}{% import "ui.html" as ui %}
+{% block title %}Overview: Fourwalls{% endblock %}
+{% block main %}
+{% if empty %}<h1>Start with a statement</h1><p class="lead">Add a bank or card statement and this page fills in: what came in, what was spent and what is left, for everyone in the family.</p><p><a class="button" href="/import">Import a statement</a></p>
+{% else %}
+<header class="top"><h1>{{ month|month }}</h1>
+<form class="filters" data-auto><label>Month<select name="m">{% for x in months|reverse %}<option value="{{ x }}" {{ 'selected' if x == month }}>{{ x|month }}</option>{% endfor %}</select></label>
+<label>Person<select name="owner"><option value="">All family</option>{{ ui.owner_options(owners, who) }}</select></label>
+<label>Account<select name="account"><option value="">All accounts</option>{{ ui.account_options(accounts, acc) }}</select></label><button>Show</button></form></header>
+<section class="hero" aria-label="This month"><div class="big"><span>{{ 'Left over' if s.left >= 0 else 'Overspent by' }}</span><strong>{{ s.left|abs|money }}</strong>
+{% if s.available > 0 and s.left >= 0 %}<p>{{ s.pct.left }}% of the {{ s.available|money }} available after business costs and tax</p>{% else %}<p>Available after business costs and tax: {{ s.available|money }}</p>{% endif %}</div>
+<dl><div><dt>Money earned</dt><dd>{{ s.income|money }}</dd></div><div><dt>Business costs</dt><dd>{{ s.business|money }}</dd></div><div><dt>Tax paid</dt><dd>{{ s.tax|money }}</dd></div>
+<div><dt>Spent</dt><dd>{{ s.spent|money }}{% if s.pct.spent is not none %}<small>{{ s.pct.spent }}%</small>{% endif %}</dd></div><div><dt>Invested</dt><dd>{{ s.invested|money }}{% if s.pct.invested is not none %}<small>{{ s.pct.invested }}%</small>{% endif %}</dd></div><div><dt>Cash not accounted for</dt><dd><a href="/cash?m={{ month }}">{{ unaccounted|money }}</a></dd></div></dl></section>
+{% if acc %}<p class="hint">For a single account, transfers in and out are not part of these totals. All money in: {{ s.money_in|money }}. All money out: {{ s.money_out|money }}.</p>{% endif %}
+{% if missing %}<p class="warn">Some totals may be incomplete. Missing: {% for a in missing[:4] %}{{ a.bank }} {{ a.last4 }} ({{ a.gaps|map('month')|join(', ') }}){{ '; ' if not loop.last }}{% endfor %}{% if missing|length > 4 %} and {{ missing|length - 4 }} more{% endif %}. <a href="/import">Import statements</a></p>{% endif %}
+{% if unconfirmed %}<p class="hint">{{ unconfirmed }} {{ 'entry comes' if unconfirmed == 1 else 'entries come' }} only from bank messages and {{ 'is' if unconfirmed == 1 else 'are' }} not confirmed by a statement yet. <a href="/messages">See them</a></p>{% endif %}
+<section><h2>Everyone's accounts</h2><div class="scroll"><table class="tree"><thead><tr><th>Person and account</th><th class="n">Earned</th><th class="n">Spent</th><th class="n">Business costs</th><th class="n">Invested</th><th class="n">ATM cash</th><th class="n">Balance</th></tr></thead>
+{% for g in groups %}<tbody><tr class="group"><th scope="row"><a href="/?m={{ month }}&owner={{ g.id }}">{{ g.name }}</a><small>{{ {'person':'Person','business':'Business','huf':'HUF'}[g.kind] }}</small></th>
+{% for k in ['income','spent','business','invested','atm'] %}<td class="n">{{ g[k]|money if g[k] else '–' }}</td>{% endfor %}<td class="n">{{ g.balance|money if g.balance is not none else '–' }}</td></tr>
+{% for a in g.accounts %}<tr><td><a href="/transactions?m={{ month }}&account={{ a.id }}">{{ a.bank }} {{ a.last4 }}</a><small>{{ TYPES[a.type] }}</small></td>
+{% for k in ['income','spent','business','invested','atm'] %}<td class="n">{{ a[k]|money if a[k] else '–' }}</td>{% endfor %}<td class="n">{{ a.balance|money if a.balance is not none else 'Not known' }}</td></tr>{% endfor %}</tbody>{% endfor %}</table></div>
+<p class="hint">Transfers between family accounts are left out of earned and spent. Card balances are shown as negative because they are owed.</p></section>
+<section><h2>Month by month</h2><div class="scroll"><table><thead><tr><th>Month</th><th class="n">Earned</th><th class="n">Business costs</th><th class="n">Tax</th><th class="n">Spent</th><th class="n">Invested</th><th class="n">Left over</th></tr></thead><tbody>
+{% for f in flow|reverse %}<tr><td><a href="/?m={{ f.month }}">{{ f.month|month }}</a></td>{% for k in ['income','business','tax','spent','invested','left'] %}<td class="n">{{ f[k]|money }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></section>
+{% if dues %}<section><h2>Card bills</h2><div class="scroll"><table><thead><tr><th>Card</th><th>Due date</th><th class="n">Total due</th><th class="n">Minimum due</th><th></th></tr></thead><tbody>
+{% for x in dues %}<tr><td>{{ x.bank }} {{ x.last4 }}<small>{{ x.owner_name }}</small></td><td>{{ x.due_date|day }}<small>{% if x.paid %}Paid {{ x.paid|day }}{% elif x.days < 0 %}<span class="over">{{ -x.days }} days late</span>{% elif x.days == 0 %}<span class="over">Due today</span>{% else %}In {{ x.days }} days{% endif %}</small></td><td class="n">{{ x.total_due|money }}</td><td class="n">{{ x.min_due|money }}</td>
+<td>{% if x.paid_on or not x.paid %}<form method="post" action="/dues/{{ x.id }}/paid">{% if x.paid_on %}<input type="hidden" name="undo" value="1">{% endif %}<button class="quiet">{{ 'Not paid' if x.paid_on else 'Mark as paid' }}</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div><p class="hint">From the latest statement or bank message for each card. A bill also counts as paid when a bank statement shows a payment of the exact amount.</p></section>{% endif %}
+{% endif %}{% endblock %}

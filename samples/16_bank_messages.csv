@@ -1,0 +1,10 @@
+received,sender,message,expected
+2026-11-04 18:12,VM-HDFCBK-S,Sent Rs.2846.50 From HDFC Bank A/C *1234 To FRESHBASKET GROCERS On 04/11/26 Ref 630822334455,matched
+2026-11-01 10:05,AD-KOTAKB-S,Rs.95400.00 credited to Kotak Bank A/c XX2468 on 01-11-26 NEFT EXAMPLE TECH PVT LTD Ref NEFTINW-0091,matched
+2026-11-22 21:40,VM-HDFCBK-S,Spent SGD 180.00 on HDFC Bank Card 4417 at HOTEL EXAMPLE on 22/11/26,"matched: currency and amount, INR from statement"
+2026-11-20 09:15,VM-HDFCBK-S,Sent Rs.3080.00 From HDFC Bank A/C *1234 To CITY ELECTRICITY On 20/11/26 Ref 632455667788,"flag: statement says 3180.00, statement wins"
+2026-11-19 13:30,VM-HDFCBK-S,Sent Rs.1999.00 From HDFC Bank A/C *1234 To GADGET EXAMPLE On 19/11/26 Ref 632399001122,flag: message has no statement entry
+2026-11-25 08:00,VM-HDFCBK-S,"HDFC Bank Card 4417 statement: Total due Rs.25764.10, Min due Rs.1288, Due date 15/12/2026","card due, no transaction"
+2026-11-19 13:29,VM-HDFCBK-T,123456 is your OTP for Rs.1999.00 at GADGET EXAMPLE. Do not share it.,ignored: OTP
+2026-11-19 14:02,+910000000000,HDFC Bank: Rs.49999 debited from A/C *1234. Not you? Click example.invalid/verify,"ignored: not a bank sender, warn user"
+2026-12-27 19:20,VM-HDFCBK-S,Sent Rs.1450.00 From HDFC Bank A/C *1234 To FRESHBASKET GROCERS On 27/12/26 Ref 636111223344,pending: December statement not imported

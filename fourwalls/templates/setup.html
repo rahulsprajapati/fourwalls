@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block body %}door{% endblock %}
+{% block shell %}<main id="main" class="gate"><img src="/static/logo.svg" alt="" width="72" height="72"><h1>Fourwalls</h1>
+<p class="lead">Your family's money stays home. Everything you add is encrypted and kept on this Mac.</p>
+<form method="post" action="/setup" class="panel stack"><h2>Choose a passphrase</h2>
+<label>Passphrase, at least {{ least }} characters<input type="password" name="passphrase" minlength="{{ least }}" required autocomplete="new-password"></label>
+<label>Type it again<input type="password" name="again" required autocomplete="new-password"></label>
+<label class="tick"><input type="checkbox" name="remember" checked> Remember it in this Mac's Keychain</label>
+<p class="warn">Write it down somewhere safe. If you lose it, nobody can recover your data.</p><button>Create Fourwalls</button></form>
+<details class="panel"><summary>Move here from another Mac</summary><form method="post" action="/restore" enctype="multipart/form-data" class="stack">
+<label>Backup file<input type="file" name="file" accept=".fwbackup,.db" required></label><label>Its passphrase<input type="password" name="passphrase" required autocomplete="off"></label>
+<label class="tick"><input type="checkbox" name="remember" checked> Remember it in this Mac's Keychain</label><button>Restore backup</button></form></details></main>{% endblock %}

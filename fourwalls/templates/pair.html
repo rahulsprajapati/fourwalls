@@ -1,0 +1,4 @@
+{% extends "base.html" %}{% block body %}door{% endblock %}
+{% block shell %}<main id="main" class="gate"><img src="/static/logo.svg" alt="" width="72" height="72"><h1>Fourwalls</h1>
+<form method="post" class="panel stack"><h2>Connect this device</h2>{% if wrong %}<p class="warn" role="alert">That code is wrong or has expired. After five wrong tries the Mac has to make a new one.</p>{% endif %}
+<p>On the Mac, open Fourwalls, then "Phones and devices", and make a code.</p><label>Six digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus></label><button>Connect</button></form></main>{% endblock %}
