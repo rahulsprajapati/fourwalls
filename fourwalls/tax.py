@@ -212,9 +212,10 @@ def facts(c, who, fy, today=None):
     salary = sum(r["amount"] for r in book["rows"] if income("Salary")(r)) if f["person"] else 0
     f["salary"] = p["gross"] or 0
 
-    payments = [r for r in book["rows"] if r["category"] == "Income tax" and r["kind"] == "tax" and r["amount"] < 0]
+    payments = c.execute("SELECT * FROM v WHERE root=? AND category='Income tax' AND kind='tax' AND amount<0 AND CASE tax_fy WHEN '' THEN date BETWEEN ? AND ? ELSE tax_fy=? END ORDER BY date, id", (who, start, end, fy)).fetchall()
     f["payments"] = payments
-    f["paid"] = [(r["date"], -r["amount"]) for r in payments if r["include_tax"] == 1] + [(i["date"], i["amount"]) for i in own if i["kind"] == "advance"]
+    f["paid"] = [(r["date"], -r["amount"] - r["tax_fee"]) for r in payments if r["include_tax"] == 1] + [(i["date"], i["amount"]) for i in own if i["kind"] == "advance"]
+    f["tds_paid"] = sum(_cost(r) for r in book["rows"] if r["category"] == "TDS" and r["kind"] == "tax")  # for employees: a business cost, not this person's tax
     f["credit"] = (p["tds"] if f["person"] else 0) + add("credit") - sum(r["amount"] for r in book["rows"] if r["category"] == "TCS" and r["kind"] == "tax")
 
     if salary and p["gross"] is None:

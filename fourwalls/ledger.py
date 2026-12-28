@@ -5,7 +5,7 @@ from datetime import date, datetime
 from difflib import SequenceMatcher
 
 from . import messages
-from .parse import foreign
+from .parse import foreign, rupees
 
 KINDS = ["expense", "income", "transfer", "investment", "charge", "tax", "refund"]
 CATEGORIES = ["Groceries", "Food", "Rent", "Utilities", "Fuel", "Travel", "Shopping", "Health", "Insurance", "Entertainment", "Subscriptions",
@@ -232,6 +232,17 @@ def save(c, st, entity, digest):
     return len(st.rows) - hidden, hidden
 
 
+def set_balance(c, account, value, when):
+    """For a bank whose statements show no balance: the user says what it was at the "start" or "end" of the newest one."""
+    s = c.execute("SELECT id FROM statements WHERE account_id=? AND end IS NOT NULL ORDER BY end DESC, id DESC LIMIT 1", (account,)).fetchone()
+    if not s or when not in ("start", "end") or c.execute("SELECT 1 FROM tx WHERE statement_id=? AND balance IS NOT NULL", (s["id"],)).fetchone():
+        raise ValueError("A balance can be typed only for an account whose newest statement shows none.")
+    moved = c.execute("SELECT COALESCE(SUM(amount),0) FROM tx WHERE statement_id=?", (s["id"],)).fetchone()[0]
+    opening = value if when == "start" else value - moved
+    c.execute("UPDATE statements SET opening=?, closing=? WHERE id=?", (opening, opening + moved, s["id"]))
+    c.commit()
+
+
 def save_deel(c, rows, file, entity, digest):
     if c.execute("SELECT 1 FROM statements WHERE hash=?", (digest,)).fetchone():
         raise ValueError("This exact file has already been imported.")
@@ -260,8 +271,9 @@ def undo(c, sid):
     for t in c.execute("SELECT * FROM tx WHERE statement_id=? AND dup_of IS NULL", (sid,)).fetchall():
         copies = [r["id"] for r in c.execute("SELECT id FROM tx WHERE dup_of=? AND statement_id<>? ORDER BY id", (t["id"], sid))]
         if copies:
-            c.execute("UPDATE tx SET dup_of=NULL, kind=?, category=?, src=?, biz_pct=?, biz_ok=?, note=? WHERE id=?",
-                      (t["kind"], t["category"], t["src"], t["biz_pct"], t["biz_ok"], t["note"], copies[0]))
+            c.execute("UPDATE tx SET dup_of=NULL, kind=?, category=?, src=?, biz_pct=?, biz_ok=?, note=?, include_tax=?, tax_fy=?, tax_fee=? WHERE id=?",
+                      (t["kind"], t["category"], t["src"], t["biz_pct"], t["biz_ok"], t["note"], t["include_tax"], t["tax_fy"], t["tax_fee"], copies[0]))
+            c.execute("UPDATE shares SET tx_id=? WHERE tx_id=?", (copies[0], t["id"]))
             c.executemany("UPDATE tx SET dup_of=? WHERE id=?", [(copies[0], x) for x in copies[1:]])
     c.execute("UPDATE tx SET pair=NULL WHERE pair IN (SELECT id FROM tx WHERE statement_id=?) AND src<>'mirror'", (sid,))
     c.execute("DELETE FROM tx WHERE statement_id=?", (sid,))
@@ -357,6 +369,75 @@ def edit(c, tid, kind, category, biz_pct, note="", remember=""):
         c.execute("INSERT INTO rules(pattern,kind,category,biz_pct) VALUES(?,?,?,?) ON CONFLICT(pattern) DO UPDATE SET kind=excluded.kind, category=excluded.category, biz_pct=excluded.biz_pct",
                   (remember, kind, category, biz_pct))
     c.execute("UPDATE tx SET kind=?, category=?, biz_pct=?, biz_ok=1, src=CASE WHEN src='cash' THEN src ELSE 'user' END, note=? WHERE id=?", (kind, category, biz_pct, note.strip(), tid))
+    if category not in ("Salaries paid", "Professional fees", "TDS"):
+        c.execute("DELETE FROM shares WHERE tx_id=?", (tid,))
+    if (kind, category) != ("tax", "Income tax"):
+        c.execute("UPDATE tx SET tax_fee=0 WHERE id=?", (tid,))
+    refresh(c)
+    c.commit()
+
+
+# ---------- salaries, TDS paid for others, and advance tax ----------
+
+def payees(c, root):
+    """Who a payment can be for: employees first, then the rest of the family, but not the payer."""
+    return sorted((o for o in owners(c, True) if o["kind"] != "business" and o["id"] != root), key=lambda o: not o["staff"])
+
+
+def guess_payee(t, people, credits):
+    """The person whose own statement shows this payment arriving, or whose name is in its description."""
+    there = {x["owner"] for x in credits if x["amount"] == -t["amount"] and _numbers(x) & _numbers(t) and abs((date.fromisoformat(x["date"]) - date.fromisoformat(t["date"])).days) <= 3} & {p["id"] for p in people}
+    named = {p["id"] for p in people if norm(p["name"]) and f" {norm(p['name'])} " in f" {norm(t['descr'])} "}
+    return next((ids.copy().pop() for ids in (there, named) if len(ids) == 1), None)
+
+
+def tds_months(day):
+    """The months a TDS payment made on `day` can be for: the usual one, the month before, comes first."""
+    y, m = int(day[:4]), int(day[5:7])
+    back = lambda n: "{}-{:02}".format(*(lambda k: (k // 12, k % 12 + 1))(y * 12 + m - 1 - n))
+    return [back(n) for n in (1, 0, *range(2, 25))]
+
+
+def tax_years(day):
+    """The financial years an income tax payment made on `day` can be for: the one it was paid in comes first, then the two before."""
+    y = int(day[:4]) - (day[5:7] < "04")
+    return [str(y - n) for n in range(3)]
+
+
+def mark(c, tid, what, parts=(), month=None, fy=None, tax=None):
+    """Says what a payment was: "salary" or "tds" for the people in `parts` {id: paise}, your own "advance" tax, or "clear" to let Fourwalls decide again.
+    `month` is the one the TDS was deducted in; salaries do not use it. `fy` is the year the advance tax is for,
+    and `tax` the part of the payment that is tax: the rest is what the card or bank charged for it."""
+    t = c.execute("SELECT * FROM v WHERE id=?", (tid,)).fetchone()
+    if not t or t["amount"] >= 0 or t["statement_id"] is None:
+        raise ValueError("Only a payment from one of your own bank statements can be marked.")
+    parts, known = {k: v for k, v in dict(parts).items() if v}, {p["id"]: p for p in payees(c, t["root"])}
+    if what not in ("salary", "tds", "advance", "clear") or not parts.keys() <= known.keys() or any(v < 0 for v in parts.values()):
+        raise ValueError("Choose people from the list, and enter amounts above zero.")
+    if what in ("salary", "tds") and not parts:
+        raise ValueError(f"Choose who this {'TDS' if what == 'tds' else what} was for.")
+    month = month or tds_months(t["date"])[0]
+    if month not in tds_months(t["date"]):
+        raise ValueError("Choose the month of the TDS from the list. It cannot be after the payment.")
+    if (over := sum(parts.values()) + t["amount"]) > 0:
+        raise ValueError(f"The parts add up to ₹{rupees(over)} more than the payment of ₹{rupees(-t['amount'])}.")
+    fy = fy or tax_years(t["date"])[0]
+    if fy not in tax_years(t["date"]):
+        raise ValueError("Choose the financial year from the list. It cannot be after the payment.")
+    tax = -t["amount"] if tax is None else tax
+    if not 0 < tax <= -t["amount"]:
+        raise ValueError(f"The tax must be above zero and not more than the payment of ₹{rupees(-t['amount'])}.")
+    c.execute("DELETE FROM shares WHERE tx_id=?", (tid,))
+    if what == "clear":
+        c.execute("UPDATE tx SET src='auto', include_tax=0, tax_fy='', tax_fee=0 WHERE id=?", (tid,))
+    else:
+        # An HUF cannot be an employee, so what it gets is a fee
+        fee = all(known[k]["kind"] == "huf" for k in parts)
+        kind, category = {"salary": ("expense", "Professional fees" if fee else "Salaries paid"), "tds": ("tax", "TDS"), "advance": ("tax", "Income tax")}[what]
+        own = what == "advance"
+        c.execute("UPDATE tx SET kind=?, category=?, src='user', biz_pct=?, biz_ok=1, include_tax=?, tax_fy=?, tax_fee=? WHERE id=?", (kind, category, 0 if own else 100, int(own), fy if own else "", -t["amount"] - tax if own else 0, tid))
+        if not own:
+            c.executemany("INSERT INTO shares VALUES(?,?,?,?)", [(tid, k, v, month) for k, v in parts.items()])
     refresh(c)
     c.commit()
 

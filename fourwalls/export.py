@@ -77,9 +77,13 @@ def workbook(c, who, fy, today=None):
     _sheet(wb, "Business costs", ["Date", "Whose", "Account", "Description", "Category", "Paid", "Business %", "Business cost", "Note"], sorted(costs, key=lambda r: r[0]), total=[7])
     counted = {1: "Advance tax for this year", 2: "Not for this year"}
     _sheet(wb, "Tax and TDS", ["Date", "Whose", "Account", "Description", "Type", "Counted as", "Amount"],
-           [(day(r["date"]), r["owner_name"], account(r), r["descr"], r["category"], counted.get(r["include_tax"], "Not answered yet") if r["category"] == "Income tax" else "", Rs(-r["amount"])) for r in rows if r["kind"] == "tax"]
+           [(day(r["date"]), r["owner_name"], account(r), r["descr"], r["category"], counted.get(r["include_tax"], "Not answered yet") if r["category"] == "Income tax" else "", Rs(-r["amount"] - r["tax_fee"])) for r in sorted([r for r in rows if r["kind"] == "tax" and r["category"] != "Income tax" or r["category"] == "Income tax" and r["amount"] > 0] + f["payments"], key=lambda r: (r["date"], r["id"]))]
            + ([(date(int(fy) + 1, 3, 31), f["name"], "Added by hand", "TDS on salary for the year", "TDS", "Taken from you", Rs(f["p"]["tds"]))] if f["person"] and f["p"]["tds"] else [])
            + [(day(i["date"]), f["name"], "Added by hand", i["name"], tax.ITEMS[i["kind"]], "Taken from you" if i["kind"] == "credit" else counted[1], Rs(i["amount"])) for i in by_hand("credit", "advance")])
+    who_for = reports.pay(c, f"{fy}-04-01", f"{int(fy) + 1}-03-31", who)[1]
+    _sheet(wb, "Salaries and TDS", ["Date", "Paid for", "Type", "TDS for month", "Account", "Description", "Payment", "Their part"],
+           [(day(r["date"]), s["name"], "TDS" if r["tds"] else r["category"], f"{day(s['month'] + '-01'):%b %Y}" if r["tds"] else "", account(r), r["descr"], Rs(-r["amount"]), Rs(s["amount"])) for r in reversed(who_for) for s in r["given"] if not r["tds"] or f"{fy}-04" <= s["month"] <= f"{int(fy) + 1}-03"]
+           + [(day(r["date"]), "Not divided yet", "TDS" if r["tds"] else r["category"], "", account(r), r["descr"], Rs(-r["amount"]), Rs(r["left"])) for r in reversed(who_for) if r["left"] and (r["given"] or r["tds"] or r["category"] == "Salaries paid")], total=[7])
     _sheet(wb, "Capital gains", ["Sold", "Whose", "Name", "Kind", "Units", "Bought", "Sale value", "Cost", "Gain", "Term"],
            [(day(s["date"]), s["owner_name"], s["name"], invest.ASSETS[s["asset"]], s["qty"] / invest.UNIT, s["bought"] and day(s["bought"]), Rs(s["proceeds"]), None if s["cost"] is None else Rs(s["cost"]),
              None if s["gain"] is None else Rs(s["gain"]), invest.TERMS[s["term"]]) for s in reversed(f["sales"])]

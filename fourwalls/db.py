@@ -8,7 +8,7 @@ from pathlib import Path
 
 import sqlcipher3
 
-VERSION = 7
+VERSION = 11
 MIN_PASSPHRASE = 10
 SCHEMA = """
 CREATE TABLE entities(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN('person','business','huf')),
@@ -75,6 +75,15 @@ CREATE VIEW every AS SELECT t.*, a.bank, a.type AS acct_type, a.last4, COALESCE(
   FROM tx t JOIN accounts a ON a.id=t.account_id JOIN entities e ON e.id=a.entity_id
   JOIN entities o ON o.id=COALESCE(e.merged_into, e.id) WHERE t.dup_of IS NULL;
 CREATE VIEW v AS SELECT * FROM every WHERE staff=0;
+""", 8: """
+CREATE TABLE shares(tx_id INTEGER NOT NULL REFERENCES tx(id) ON DELETE CASCADE, entity_id INTEGER NOT NULL REFERENCES entities(id), amount INTEGER NOT NULL, PRIMARY KEY(tx_id, entity_id));
+""", 9: """
+ALTER TABLE shares ADD COLUMN month TEXT NOT NULL DEFAULT '';
+UPDATE shares SET month=(SELECT strftime('%Y-%m', date, 'start of month', '-1 month') FROM tx WHERE id=tx_id);
+""", 10: """
+ALTER TABLE tx ADD COLUMN tax_fy TEXT NOT NULL DEFAULT '';
+""", 11: """
+ALTER TABLE tx ADD COLUMN tax_fee INTEGER NOT NULL DEFAULT 0;
 """}  # `v` leaves out employees, so nothing adds them up by accident; `every` is only for showing one person or one transaction
 
 

@@ -492,6 +492,12 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             st = up["st"]
             known = None if up["by"] else ledger.find_account(c, st.bank, st.last4, st.kind)
             exact, near = (up["by"], []) if up["by"] else ledger.match_owner(c, st.holder)
+            if st.kind != "card" and st.closing is None and st.rows and all(r.balance is None for r in st.rows):
+                acc = ledger.find_account(c, st.bank, st.last4, st.kind)
+                before = (None, None) if not acc or up["by"] not in (None, acc["owner"]) else reports.bank_balance(c, acc["id"], (st.start - timedelta(days=1)).isoformat())[:2]
+                moved = sum(r.amount for r in st.rows)
+                near_enough = before[0] is not None and reports.follows(before[1], st.start.isoformat())
+                data.update(no_balance=True, moved=moved, before=before if near_enough else None)
             data.update(st=st, known=known["owner"] if known else exact, near=[] if known else near, guess=ledger.guess_kind(st.holder, st.kind))
         return page(request, "review.html", **data)
 
@@ -659,6 +665,10 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                 st.start, st.end = date.fromisoformat(form["start"]), date.fromisoformat(form["end"])
                 if st.start > st.end:
                     raise ValueError("The statement's first day is after its last day.")
+            if form.get("balance", "").strip() and st.closing is None and st.kind != "card":
+                moved, value = sum(r.amount for r in st.rows), paise(form["balance"])
+                st.opening = value if form.get("balance_at") == "start" else value - moved
+                st.closing = st.opening + moved
             if form.get("due_date"):
                 st.due_date = date.fromisoformat(form["due_date"])
             new, hidden = ledger.save(store.c, st, owner_from(form, up["by"]), up["digest"])
@@ -710,7 +720,21 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         if other and request.state.only not in (None, other["owner"]):
             other = None
         said = None if request.state.only else store.c.execute("SELECT * FROM messages WHERE tx_id=? OR id=?", (tid, t["msg_id"])).fetchone()
-        return page(request, "tx.html", t=t, other=other, said=said)
+        markable = not request.state.only and not t["staff"] and t["amount"] < 0 and t["statement_id"] is not None
+        given = {r["entity_id"]: r["amount"] for r in store.c.execute("SELECT COALESCE(e.merged_into,e.id) AS entity_id, SUM(s.amount) AS amount FROM shares s JOIN entities e ON e.id=s.entity_id WHERE s.tx_id=? GROUP BY 1", (tid,))}
+        month = store.c.execute("SELECT month FROM shares WHERE tx_id=?", (tid,)).fetchone() if t["category"] == "TDS" else None
+        return page(request, "tx.html", month=month and month["month"], months=ledger.tds_months(t["date"]), t=t, other=other, said=said, markable=markable, people=ledger.payees(store.c, t["root"]) if markable else [], given=given, years=ledger.tax_years(t["date"]), payer=next((o["name"] for o in ledger.owners(store.c, True) if o["id"] == t["root"]), ""))
+
+    @app.post("/tx/{tid}/mark")
+    async def mark(request: Request, tid: int):
+        form = await request.form()
+        if whole := number(form.get("whole")):
+            t = store.c.execute("SELECT amount FROM v WHERE id=?", (tid,)).fetchone()
+            parts = {whole: -t["amount"]} if t else {}
+        else:
+            parts = {number(k[3:]): paise(v) for k, v in form.items() if k.startswith("to_") and v.strip()}
+        ledger.mark(store.c, tid, form.get("what"), parts if form.get("what") in ("salary", "tds") else {}, form.get("month"), form.get("fy"), paise(form["tax"]) if form.get("tax", "").strip() and form.get("what") == "advance" else None)
+        return go("/salaries", m=form["back"]) if form.get("back") else go(f"/tx/{tid}")
 
     @app.post("/tx/{tid}")
     async def edit(tid: int, kind: str = Form(), category: str = Form(), biz_pct: int = Form(0), note: str = Form(""), remember: str = Form("")):
@@ -758,6 +782,12 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         store.c.executemany("UPDATE tx SET biz_pct=?, biz_ok=1, src='user' WHERE id=? AND statement_id IS NOT NULL", [(pct, i) for i in ids])
         store.c.commit()
         return go("/business")
+
+    @app.get("/salaries")
+    async def salaries(request: Request, m: str = ""):
+        m, span, offer = pick_period(m, months_with_data(), "fy" + reports.fy_start(date.today())[:4])
+        people, rows = reports.pay(store.c, *span)
+        return page(request, "salaries.html", names={o["id"]: o["name"] for o in ledger.owners(store.c, True)}, tds_by={x: sum(p["months"].get(x, 0) for p in people) for x in sorted({x for p in people for x in p["months"]})}, m=m, offer=offer, people=people, rows=rows, people_for={r: ledger.payees(store.c, r) for r in {t["root"] for t in rows}}, staff=[o for o in ledger.owners(store.c, True) if o["staff"]])
 
     @app.post("/rules/{rid}/delete")
     async def drop_rule(rid: int):
@@ -847,7 +877,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     async def add_person(request: Request):
         ledger.add_entity(store.c, (f := await request.form()).get("name", ""), f.get("kind", ""), number(f.get("parent")), bool(f.get("staff")))
         store.c.commit()
-        return go("/people")
+        return go("/salaries" if f.get("back") else "/people")
 
     @app.post("/people/merge")
     async def merge(a: int = Form(), b: int = Form()):
@@ -1004,7 +1034,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     @app.get("/net-worth")
     async def net_worth(request: Request):
         rows, unknown = invest.net_worth(store.c, current_holdings())
-        return page(request, "networth.html", rows=rows, unknown=unknown, total=sum(r["total"] for r in rows), owners=ledger.owners(store.c), others=invest.others(store.c), today=date.today().isoformat(),
+        return page(request, "networth.html", rows=rows, unknown=unknown, banks=reports.bank_balances(store.c), total=sum(r["total"] for r in rows), owners=ledger.owners(store.c), others=invest.others(store.c), today=date.today().isoformat(),
                     parts=[(k, l, sum(r[k] for r in rows)) for k, l in (("bank", "Bank balances"), ("cash", "Cash"), ("invested", "Investments"), ("other", "Other assets"), ("cards", "Card bills owed"), ("loans", "Loans"))])
 
     @app.post("/net-worth")
@@ -1014,6 +1044,11 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             raise ValueError("Enter a name and an amount above zero.")
         store.c.execute("INSERT INTO others(entity_id,name,amount,as_of) VALUES(?,?,?,?)", (owner, name.strip()[:80], -value if kind == "loan" else value, date.fromisoformat(as_of).isoformat()))
         store.c.commit()
+        return go("/net-worth")
+
+    @app.post("/accounts/{aid}/balance")
+    async def set_balance(aid: int, balance: str = Form(), balance_at: str = Form()):
+        ledger.set_balance(store.c, aid, paise(balance), balance_at)
         return go("/net-worth")
 
     @app.post("/net-worth/{oid}")
@@ -1131,7 +1166,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
 
     @app.post("/tax/paid/{tid}")
     async def tax_paid(tid: int, who: int = Form(), fy: str = Form(), do: str = Form()):
-        store.c.execute("UPDATE tx SET include_tax=? WHERE id=? AND category='Income tax'", (1 if do == "yes" else 2, tid))
+        store.c.execute("UPDATE tx SET include_tax=?, tax_fy=? WHERE id=? AND category='Income tax'", (1 if do == "yes" else 2, fy if do == "yes" else "", tid))
         store.c.commit()
         return go(tax_year(who, fy))
 

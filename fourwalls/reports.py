@@ -4,7 +4,7 @@ import re
 from datetime import date, timedelta
 
 from . import messages
-from .ledger import norm
+from .ledger import guess_payee, norm, payees, tax_years, tds_months
 from .parse import rupees
 
 CASH_DAY_LIMIT = 10_000_00
@@ -28,17 +28,26 @@ def view(*chosen):
     return "every" if any(chosen) else "v"
 
 
+def counted(*chosen):
+    """The same rows for adding up, with the charge inside an income tax payment as a row of its own."""
+    cols = "id, date, account_id, acct_type, owner, root, owner_name, bank, last4, msg_id, biz_pct, biz_ok"
+    return (f"(SELECT {cols}, kind, category, amount+tax_fee AS amount FROM {view(*chosen)} UNION ALL "
+            f"SELECT {cols}, 'charge', CASE acct_type WHEN 'card' THEN 'Card fee' ELSE 'Bank fee' END, -tax_fee FROM {view(*chosen)} WHERE tax_fee>0)")
+
+
 def summary(c, start, end, owner=None, account=None):
     sql, args = scope(owner, account)
     r = c.execute(f"""SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount END),0) AS income,
       -COALESCE(SUM(CASE WHEN kind IN('expense','charge','refund') THEN {BIZ} END),0) AS business,
       -COALESCE(SUM(CASE WHEN kind='tax' THEN amount END),0) AS tax,
+      -COALESCE(SUM(CASE WHEN kind='tax' AND category='Income tax' THEN amount END),0) AS income_tax,
+      -COALESCE(SUM(CASE WHEN kind='tax' AND category='TDS' THEN amount END),0) AS tds,
       -COALESCE(SUM(CASE WHEN kind IN('expense','charge','refund') THEN amount-{BIZ} END),0) AS spent,
       -COALESCE(SUM(CASE WHEN kind='investment' THEN amount END),0) AS invested,
       -COALESCE(SUM(CASE WHEN kind='charge' THEN amount END),0) AS charges,
       COALESCE(SUM(CASE WHEN category='Cash withdrawal' AND acct_type<>'cash' THEN -amount END),0) AS atm,
       COALESCE(SUM(CASE WHEN amount>0 THEN amount END),0) AS money_in, -COALESCE(SUM(CASE WHEN amount<0 THEN amount END),0) AS money_out
-      FROM {view(owner, account)} WHERE date BETWEEN ? AND ?{sql}""", [start, end, *args]).fetchone()
+      FROM {counted(owner, account)} WHERE date BETWEEN ? AND ?{sql}""", [start, end, *args]).fetchone()
     d = dict(r)
     d["available"] = d["income"] - d["business"] - d["tax"]
     d["left"] = d["available"] - d["spent"] - d["invested"]
@@ -52,11 +61,41 @@ def balance(c, acc, end):
     if acc["type"] == "card":
         r = c.execute("SELECT -total_due FROM statements WHERE account_id=? AND end<=? AND total_due IS NOT NULL ORDER BY end DESC LIMIT 1", (acc["id"], end)).fetchone()
         return r[0] if r else None
-    r = c.execute("SELECT balance FROM v WHERE account_id=? AND date<=? AND balance IS NOT NULL ORDER BY date DESC, id DESC LIMIT 1", (acc["id"], end)).fetchone()
-    if r:
-        return r[0]
-    r = c.execute("SELECT closing FROM statements WHERE account_id=? AND end<=? ORDER BY end DESC LIMIT 1", (acc["id"], end)).fetchone()
-    return r[0] if r else None
+    return bank_balance(c, acc["id"], end)[0]
+
+
+def follows(day, start):
+    """Whether a statement from `start` carries on from `day`. With a whole month missing between them, adding up would be wrong."""
+    n = lambda d: int(d[:4]) * 12 + int(d[5:7])
+    return n(start) - n(day) <= 1
+
+
+def bank_balance(c, account, end):
+    """(balance, the day it is for, whether it was calculated), or (None, None, False).
+    Starts from the newest balance a statement gave and adds the transactions of later statements that have none."""
+    r = c.execute("SELECT date, balance AS had, 1 AS first, id FROM v WHERE account_id=? AND date<=? AND balance IS NOT NULL "
+                  "UNION ALL SELECT end, closing, 0, id FROM statements WHERE account_id=? AND end<=? AND closing IS NOT NULL ORDER BY 1 DESC, 3 DESC, 4 DESC LIMIT 1", (account, end, account, end)).fetchone()
+    if not r:
+        return None, None, False
+    day = upto = r["date"]
+    for s in c.execute("SELECT start, end FROM statements WHERE account_id=? AND end>? AND start<=? ORDER BY start", (account, day, end)):
+        if not follows(upto, s["start"]):
+            break
+        upto = max(upto, min(s["end"], end))
+    more = c.execute("SELECT COALESCE(SUM(amount),0) FROM v WHERE account_id=? AND statement_id IS NOT NULL AND date>? AND date<=?", (account, day, upto)).fetchone()[0]
+    return r["had"] + more, upto, upto > day
+
+
+def bank_balances(c):
+    """Every bank account with its newest balance. `ask` is its newest statement, when that one gave no balance and the user can type it."""
+    out = []
+    for a in accounts(c):
+        if a["type"] in ("savings", "current"):
+            value, day, calculated = bank_balance(c, a["id"], "9999-12-31")
+            s = c.execute("SELECT * FROM statements WHERE account_id=? AND end IS NOT NULL ORDER BY end DESC, id DESC LIMIT 1", (a["id"],)).fetchone()
+            ask = s and s["status"] != "ok" and not c.execute("SELECT 1 FROM tx WHERE statement_id=? AND balance IS NOT NULL", (s["id"],)).fetchone()
+            out.append({**a, "value": value, "day": day, "calculated": calculated, "ask": s if ask else None})
+    return out
 
 
 def accounts(c, staff=False):
@@ -85,7 +124,7 @@ def spending(c, start, end, group, owner=None, account=None, part="all", only=No
     label = {"day": "date", "week": "date(date,'weekday 0','-6 days')", "month": "substr(date,1,7)", "year": "substr(date,1,4)"}[group]
     amt = {"all": "amount", "personal": f"amount-{BIZ}", "business": BIZ}[part]
     sql, args = scope(owner, account, only)
-    where = f"FROM {view(owner, account, only)} WHERE kind IN('expense','charge','refund') AND date BETWEEN ? AND ?{sql}"
+    where = f"FROM {counted(owner, account, only)} WHERE kind IN('expense','charge','refund') AND date BETWEEN ? AND ?{sql}"
     a = [start, end, *args]
     over = dict((r[0], r[1]) for r in c.execute(f"SELECT {label}, -SUM({amt}) {where} GROUP BY 1", a))
     cats = [(r[0], r[1]) for r in c.execute(f"SELECT category, -SUM({amt}) {where} GROUP BY 1 HAVING SUM({amt})<>0 ORDER BY 2 DESC", a)]
@@ -143,7 +182,7 @@ def cashflow(c, periods, owner=None, account=None):
 
 
 def charges(c, start, end):
-    return c.execute("SELECT owner_name, bank, last4, category, -SUM(amount) AS total, COUNT(*) AS n FROM v WHERE kind='charge' AND date BETWEEN ? AND ? "
+    return c.execute(f"SELECT owner_name, bank, last4, category, -SUM(amount) AS total, COUNT(*) AS n FROM {counted()} WHERE kind='charge' AND date BETWEEN ? AND ? "
                      "GROUP BY account_id, category ORDER BY total DESC", (start, end)).fetchall()
 
 
@@ -221,6 +260,41 @@ def cash_tax(c, start, end, root=None):
         else:
             allowed += round(-r["amount"] * r["biz_pct"] / 100)
     return allowed, blocked
+
+
+# ---------- salaries and TDS paid for others ----------
+
+def pay(c, start, end, root=None):
+    """([{name, salary, tds, total}], [payments with who they were for, newest first]). A payment not yet given to anyone has `left` and maybe a `guess`.
+    Salaries count on the day they are paid, TDS in the month it is for, so a payment just outside the period can be listed too."""
+    inside = lambda month: start[:7] <= month <= end[:7]
+    credits = c.execute("SELECT * FROM every WHERE amount>0 AND statement_id IS NOT NULL AND date BETWEEN COALESCE(date(?,'-3 days'),'') AND COALESCE(date(?,'+3 days'),'9999')", (start, end)).fetchall()
+    shares, people, rows = {}, {}, []
+    for s in c.execute("SELECT s.tx_id, s.amount, s.month, o.id, o.name FROM shares s JOIN entities e ON e.id=s.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id)"):
+        shares.setdefault(s["tx_id"], []).append(s)
+    for t in c.execute("SELECT * FROM v WHERE amount<0 AND statement_id IS NOT NULL AND kind IN('expense','tax','transfer') AND (date BETWEEN ? AND ? "
+                       "OR category='TDS' AND id IN (SELECT tx_id FROM shares WHERE month BETWEEN ? AND ?)) ORDER BY date DESC, id DESC", (start, end, start[:7], end[:7])).fetchall():
+        if root not in (None, t["root"]):
+            continue
+        given, tds = shares.get(t["id"], []), t["category"] == "TDS"
+        left = -t["amount"] - sum(s["amount"] for s in given)
+        # The bank's own TDS on interest is also called TDS, but it is not paid for anyone else
+        ours = t["category"] == "Salaries paid" or tds and (t["biz_pct"] or t["acct_type"] == "current" or t["owner_kind"] == "business")
+        guess = None
+        if not given and not tds and t["category"] != "Income tax" and (ours or t["src"] != "user"):
+            guess = guess_payee(t, [p for p in payees(c, t["root"]) if p["staff"] or ours], credits)
+        ask = t["category"] == "Income tax" and not t["include_tax"]  # banks describe TDS and advance tax alike
+        advance = t["category"] == "Income tax" and t["include_tax"] == 1  # the payer's own, so there is nothing to divide
+        if given or ours or guess or ask or advance:
+            rows.append({**dict(t), "tds": tds, "given": given, "left": 0 if advance else left, "guess": guess, "ask": ask, "advance": advance and (t["tax_fy"] or tax_years(t["date"])[0]), "years": tax_years(t["date"]), "month": given[0]["month"] if tds and given else None, "months": tds_months(t["date"])})
+        for s in given:
+            if tds and not inside(s["month"]):
+                continue
+            p = people.setdefault(s["id"], {"id": s["id"], "name": s["name"], "salary": 0, "tds": 0, "months": {}})
+            p["tds" if tds else "salary"] += s["amount"]
+            if tds:
+                p["months"][s["month"]] = p["months"].get(s["month"], 0) + s["amount"]
+    return sorted(({**p, "total": p["salary"] + p["tds"]} for p in people.values()), key=lambda p: -p["total"]), rows
 
 
 # ---------- card bills ----------

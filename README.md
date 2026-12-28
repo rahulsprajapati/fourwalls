@@ -40,7 +40,7 @@ The Tax page works out each person's and HUF's income tax for April 2026 to Marc
 
 1. Confirm business costs on the Business page. Only confirmed ones count.
 2. On the Tax page, enter yearly salary before tax and the TDS on it, because the bank shows only net pay.
-3. Say which income tax payments were advance tax for this year.
+3. Say which income tax payments were advance tax for this year. On "Salaries and TDS", mark what you paid each employee, and divide a TDS payment between them.
 4. Add anything no statement shows, such as TDS on fees, old losses or property gains.
 
 The rules are in `fourwalls/tax.py`, one entry per year, with the sections they come from. A new year needs a new entry.
