@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.formparsers import MultiPartParser
 
-from . import desktop, export, invest, ledger, messages, net, plan, readers, remind, reports, tax
+from . import desktop, export, invest, ledger, messages, net, plan, readers, remind, reports, tax, template
 from .db import MIN_PASSPHRASE, Store, WrongPassphrase
 from .parse import ROLE_LABELS, is_investment, parse, parse_date, parse_deel, rupees, signature, to_paise
 
@@ -28,12 +28,13 @@ TYPES = {"savings": "Savings", "current": "Current", "card": "Credit card", "cas
 
 
 # What a paired device may open. A person's device gets only this list; every other page is refused.
-PERSON = {"GET": r"/|/import|/import/[0-9a-f]+|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+",
-          "POST": r"/import|/import/[0-9a-f]+/(password|columns|save|discard)|/statements/\d+/undo|/cash|/cash/count|/cash/\d+/delete"}
+PERSON = {"GET": r"/|/import|/import/[0-9a-f]+(/map|/page/\d+)?|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+",
+          "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|map|save|discard)|/statements/\d+/undo|/cash|/cash/count|/cash/\d+/delete"}
 # Never from another device, not even an admin's
 MAC_ONLY = r"/((setup|unlock|restore|backup|settings|devices)(/.*)?|messages/(build|show|on|off|fetch|forget))"
 BUDGET = ledger.CATEGORIES[:ledger.CATEGORIES.index("Salary")]  # the ones money is spent on
 MAX_UPLOAD = 100 * 1024 * 1024
+MAP_PAGES = 3  # shown for pointing at data; the columns then apply to every page
 
 
 def money(p, sign=True):
@@ -46,6 +47,11 @@ def day(s):
 
 def month_name(m):
     return date.fromisoformat(m + "-01").strftime("%b %Y")
+
+
+def need_columns(roles):
+    if not ({"date", "desc"} <= roles.keys() and ("amount" in roles or {"debit", "credit"} <= roles.keys())):
+        raise ValueError("Choose the date, the description, and either one amount column or both money out and money in.")
 
 
 def paise(text):
@@ -385,6 +391,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         for p in [up.get("password"), None, *([] if up["by"] else keys.files())]:  # saved passwords could open someone else's file
             try:
                 doc = readers.read(up["raw"], up["name"], p)
+                up["opened"] = p
                 break
             except readers.NeedPassword:
                 continue
@@ -404,7 +411,10 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             up.update(state="error", message="This looks like an investment file in a layout Fourwalls does not know. It reads Zerodha holdings and tradebooks, and detailed mutual fund statements from CAMS or KFintech.")
         else:
             layouts = {r["signature"]: json.loads(r["roles"]) for r in store.c.execute("SELECT * FROM layouts")}
-            up["st"] = parse(doc, {**layouts, **up.get("roles", {})})
+            saved = {k: layouts.pop(k) for k in list(layouts) if k.startswith("pdf:")}
+            up["st"] = parse(doc, {**layouts, **up.get("roles", {})}, up.get("kind"))
+            if not up.get("kind"):
+                up["st"] = template.best(doc, saved, up["st"])
             up["state"] = "ready" if up["st"] else "columns"
             if not up["st"] and not any(parse_date(c)[0] for g in doc.candidates for r in g for c in r):
                 up.update(state="error", message="No transactions with dates were found in this file.")
@@ -414,7 +424,14 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         only = request.state.only
         done = store.c.execute("SELECT s.*, a.bank, a.type, a.last4, (SELECT count(*) FROM tx WHERE statement_id=s.id) + (SELECT count(*) FROM deel WHERE statement_id=s.id) AS n "
                                "FROM statements s JOIN accounts a ON a.id=s.account_id JOIN entities e ON e.id=a.entity_id WHERE ? IN (0, COALESCE(e.merged_into,e.id)) ORDER BY s.id DESC", (only or 0,)).fetchall()
-        return page(request, "import.html", pending=waiting(only), done=done, saved=number(saved), hidden=number(hidden))
+        mine = [] if only else [(r[0], json.loads(r[1])) for r in store.c.execute("SELECT signature, roles FROM layouts WHERE signature LIKE 'pdf:%' ORDER BY signature")]
+        return page(request, "import.html", pending=waiting(only), done=done, saved=number(saved), hidden=number(hidden), templates=mine)
+
+    @app.post("/templates/delete")
+    async def forget_template(key: str = Form()):
+        store.c.execute("DELETE FROM layouts WHERE signature=? AND signature LIKE 'pdf:%'", (key,))
+        store.c.commit()
+        return go("/import")
 
     @app.post("/import")
     async def upload(request: Request, files: list[UploadFile]):
@@ -475,8 +492,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                 if role in roles:
                     raise ValueError(f"\"{ROLE_LABELS[role]}\" was chosen for two columns.")
                 roles[role] = int(k.removeprefix("col"))
-        if not ({"date", "desc"} <= roles.keys() and ("amount" in roles or {"debit", "credit"} <= roles.keys())):
-            raise ValueError("Choose the date, the description, and either one amount column or both money out and money in.")
+        need_columns(roles)
         at = roles["date"]
         for g in up["doc"].candidates:
             i = next((i for i, r in enumerate(g) if at < len(r) and parse_date(r[at])[0]), None)
@@ -488,7 +504,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                 i += 1
             sig = signature(g[i - 1])
             up.setdefault("roles", {})[sig] = roles
-            st = parse(up["doc"], up["roles"])
+            st = parse(up["doc"], up["roles"], up.get("kind"))
             if st:
                 up.update(state="ready", st=st)
                 if named:
@@ -496,6 +512,79 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                     store.c.commit()
                 return go(f"/import/{key}")
         raise ValueError("No transactions could be read with those columns. Go back and check them.")
+
+    @app.post("/import/{key}/kind")
+    async def read_as(request: Request, key: str, kind: str = Form()):
+        up = held(request, key)
+        if kind not in ("savings", "card"):
+            raise ValueError("Choose the account type.")
+        if up["st"] and up["st"].template:
+            t = {**up["st"].template, "kind": kind}
+            up.update(st=template.read(up["doc"], t), mapped=True)
+        else:
+            up["kind"] = kind
+            look(up)
+        return go(f"/import/{key}")
+
+    def mappable(request, key):
+        up = held(request, key)
+        if not up.get("doc") or not up["doc"].pages:
+            raise ValueError("Only PDF files can be shown here.")
+        return up, up["doc"]
+
+    @app.get("/import/{key}/page/{number}")
+    async def pdf_page(request: Request, key: str, number: int):
+        up, doc = mappable(request, key)
+        if number >= min(len(doc.pages), MAP_PAGES):
+            raise ValueError("That page does not exist.")
+        # Not in a thread: the PDF library crashes the whole program if two pages are drawn at once
+        return Response(readers.picture(up["raw"], up["opened"], number), media_type="image/png")
+
+    @app.get("/import/{key}/map")
+    async def mapping(request: Request, key: str):
+        up, doc = mappable(request, key)
+        st = up["st"]
+        t = (st and st.template) or {"columns": {}, "fields": {}}
+        boxes = {r: f"0,{x0},0,{x1},1" for r, (x0, x1) in t["columns"].items()} | {f: ",".join(map(str, b)) for f, b in t["fields"].items()}
+        return map_page(request, key, up, boxes, st.bank if st else "", st.kind if st else "savings")
+
+    def map_page(request, key, up, boxes, bank, kind, problem="", seen=None):
+        doc = up["doc"]
+        return page(request, "map.html", status=400 if problem else 200, key=key, up=up, roles=ROLE_LABELS, fields=template.FIELDS, boxes=boxes, has_fields=bool(boxes.keys() & template.FIELDS.keys()), bank=bank, kind=kind, problem=problem, seen=seen, layout=template.masked(doc),
+                    pages=min(len(doc.pages), MAP_PAGES), more=max(0, len(doc.pages) - MAP_PAGES), sizes=doc.pages)
+
+    def marked(form):
+        """The template drawn on the page, checked."""
+        t = {"bank": form.get("bank", "").strip()[:40], "kind": form.get("kind"), "columns": {}, "fields": {}}
+        if t["kind"] not in ("savings", "current", "card"):
+            raise ValueError("Choose the account type.")
+        for name in (*ROLE_LABELS, *template.FIELDS):
+            if not (text := form.get(f"box_{name}")):
+                continue
+            n, *at = text.split(",") if re.fullmatch(r"\d{1,2}(,[01](\.\d{1,6})?){4}", text) else "00000"
+            x0, y0, x1, y1 = map(float, at)
+            if not (x0 < x1 <= 1 and y0 <= y1 <= 1):
+                raise ValueError("One of the boxes could not be understood. Clear it and draw it again.")
+            if name in ROLE_LABELS:
+                t["columns"][name] = [x0, x1]
+            else:
+                t["fields"][name] = [int(n), x0, y0, x1, y1]
+        need_columns(t["columns"])
+        return t
+
+    @app.post("/import/{key}/map")
+    async def map_pdf(request: Request, key: str):
+        (up, doc), form = mappable(request, key), await request.form()
+        seen = None
+        try:
+            t = marked(form)
+            if not (st := template.read(doc, t)):
+                seen = [ROLE_LABELS[r] for r in t["columns"]], [row for lines in template.cells(doc, t["columns"]) for _, _, row, _ in lines if sum(map(bool, row)) > 1][:12]
+                raise ValueError("No transactions could be read from those columns. Check that the date and amount boxes cover every entry.")
+        except ValueError as e:  # shown on the same page, so the boxes already drawn are not lost
+            return map_page(request, key, up, {k[4:]: v for k, v in form.items() if k.startswith("box_") and v}, form.get("bank", ""), form.get("kind"), str(e), seen)
+        up.update(state="ready", st=st, deel=None, inv=None, message="", mapped=True)
+        return go(f"/import/{key}")
 
     def owner_from(form, only):
         c = store.c
@@ -537,6 +626,9 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             if form.get("due_date"):
                 st.due_date = date.fromisoformat(form["due_date"])
             new, hidden = ledger.save(store.c, st, owner_from(form, up["by"]), up["digest"])
+            if up.get("mapped"):
+                store.c.execute("INSERT OR REPLACE INTO layouts VALUES(?,?)", (template.key(up["doc"], st.template), json.dumps({**st.template, "bank": st.bank, "kind": st.kind})))
+                store.c.commit()
         else:
             raise ValueError("This file is not ready to save.")
         del pending[key]

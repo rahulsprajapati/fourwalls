@@ -32,6 +32,20 @@ def test_samples(name, pw, bank, kind, holder, last4, rows, final):
     assert (st.total_due if kind == "card" else st.closing) == final
 
 
+def test_kotak_pdf_with_double_printed_text():
+    """The file name says nothing here, so bank, name and number must come from the page."""
+    st = parse(readers.read((S / "17_kotak_savings.pdf").read_bytes(), "statement.pdf"))
+    assert (st.bank, st.kind, st.holder, st.last4, st.status) == ("Kotak", "savings", "Kavya Mehta", "2468", "ok"), st.problem
+    assert (st.start.isoformat(), st.end.isoformat(), st.opening, st.closing) == ("2026-11-01", "2026-11-30", 4732000, 13441488)
+    assert [r.amount for r in st.rows] == [9540000, -500000, -429900, 129950, -30562]
+    assert st.rows[2].desc == "UPI/Style Street Clothing/631800776655/Paid via example app"
+
+
+def test_debit_credit_heading():
+    assert header_roles(["Date", "Details", "Debit/Credit(₹)", "Balance"]) == {"date": 0, "desc": 1, "amount": 2, "balance": 3}
+    assert header_roles(["Date", "Details", "Amount", "Debit/Credit"]) == {"date": 0, "desc": 1, "amount": 2, "drcr": 3}
+
+
 def test_every_way_of_reading_a_pdf_agrees():
     """Word positions and plain lines must work alone: real PDFs often have no ruled lines."""
     for name in ("01_hdfc_savings.pdf", "03_hdfc_credit_card.pdf", "14_icici_huf_savings.pdf", "10_scapia_visa_rupay.pdf"):

@@ -42,7 +42,7 @@ A native iPhone app can be added later against the same server without a redesig
 
 1. Accept CSV, XLS, XLSX and PDF. Identify the real type from content, because some banks give text files an `.xls` name.
 2. Ask for a password if the file needs one, with the option to save it in the Keychain.
-3. Match a known layout. If none matches, show the columns, ask the user to match them once, and remember the answer.
+3. Match a known layout. If none matches, show the columns, ask the user to match them once, and remember the answer. For a PDF, show the pages and let the user drag over each column and detail. Positions and the table heading are stored in the encrypted database, never the PDF.
 4. Read scanned PDFs with the Mac's built-in text recognition. These always go to review.
 5. Check the arithmetic. Bank: opening + credits - debits = closing. Card: previous dues - payments + purchases + charges = total due. A mismatch is flagged and stays out of totals until the user accepts it.
 6. Skip rows already imported from an overlapping statement. Two identical purchases within one statement are both kept.

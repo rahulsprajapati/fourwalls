@@ -5,8 +5,9 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 DATE_RE = re.compile(
-    r"^\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}[ -][A-Za-z]{3,9},?[ -]\d{2,4}|[A-Za-z]{3,9} \d{1,2}, \d{4})"
+    r"^\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-] ?\d{2,4}|\d{1,2}[ /.-]?[A-Za-z]{3,9},?[ /.-]{0,2}\d{2,4}|[A-Za-z]{3,9} \d{1,2}, \d{4})"
     r"(?:[T |,]+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AP]M)?)?\b[|\s]*", re.I)
+TIME_RE = re.compile(r"\d{1,2}:\d{2}(:\d{2})?(\s?[AP]M)?", re.I)
 MONTHS = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 CURRENCIES = "USD EUR GBP SGD AED THB JPY AUD CAD CHF HKD MYR IDR VND LKR NPR SAR QAR OMR KWD BHD NZD CNY KRW ZAR SEK NOK DKK TRY".split()
 FX_RE = re.compile(rf"\b({'|'.join(CURRENCIES)})\s*([\d,]+(?:\.\d+)?)|([\d,]+\.\d+)\s*({'|'.join(CURRENCIES)})\b")
@@ -22,7 +23,7 @@ def parse_date(text):
         if re.match(r"\d{4}-", raw):
             day = date.fromisoformat(raw)
         else:
-            a, b, c = re.split(r"[/. -]+", raw)
+            a, b, c = re.findall(r"\d+|[A-Za-z]+", raw)
             if a.isalpha():
                 a, b = b, a
             month = int(b) if b.isdigit() else MONTHS[b[:3].lower()]
@@ -72,7 +73,9 @@ def _role(cell):
         return None
     if "balance" in k:
         return "balance"
-    if k in ("drcr", "crdr", "debitcredit", "type", "transactiontype"):
+    if re.fullmatch(r"(debitcredit|creditdebit)(amount|inr|rs)?", k):
+        return "either"
+    if k in ("drcr", "crdr", "type", "transactiontype"):
         return "drcr"
     if "withdrawal" in k or "debit" in k or k in ("dr", "dramount", "paidout", "moneyout"):
         return "debit"
@@ -100,6 +103,8 @@ def header_roles(cells):
     if "date" not in roles and "value" in roles:
         roles["date"] = roles["value"]
     roles.pop("value", None)
+    if "either" in roles:  # "Debit/Credit" is the amount itself, or a DR / CR flag beside an amount
+        roles.setdefault("drcr" if "amount" in roles else "amount", roles.pop("either"))
     ok = "date" in roles and "desc" in roles and ({"debit", "credit"} <= roles.keys() or "amount" in roles)
     return roles if ok else None
 
@@ -132,6 +137,7 @@ class Statement:
     ocr: bool = False
     status: str = "unchecked"  # ok, mismatch, unchecked
     problem: str = ""
+    template: dict | None = None  # the user's own template, if one was used
 
 
 def _rows(grid, layouts, card):
@@ -147,7 +153,7 @@ def _rows(grid, layouts, card):
         get = lambda k: r[roles[k]].strip() if k in roles and roles[k] < len(r) else ""
         day, extra = parse_date(get("date"))
         if not day:
-            others = [c for i, c in enumerate(r) if i != roles["desc"] and c.strip()]
+            others = [c for i, c in enumerate(r) if i != roles["desc"] and c.strip() and not (i == roles["date"] and TIME_RE.fullmatch(c.strip()))]
             more = get("desc")
             if last and more and not others and re.search(r"\w", more) and not re.search(r"\bpage \d|\btotal\b|closing bal|statement", more, re.I):
                 last.desc += " " + more
@@ -191,8 +197,8 @@ def signature(cells):
 
 
 NUM = r"(-?(?:₹|Rs\.?)?\s?[\d,]+(?:\.\d{1,2})?)"
-ANYDATE = r"(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}[ -][A-Za-z]{3,9},?[ -]\d{2,4}|[A-Za-z]{3,9} \d{1,2}, \d{4})"
-BANKS = [("Scapia", r"scapia"), ("OneCard", r"one\s?card|bobcard one"), ("HDFC", r"\bhdfc\b"), ("Kotak", r"kotak"), ("ICICI", r"icici"),
+ANYDATE = r"(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}[ /.-]?[A-Za-z]{3,9},?[ /.-]?\d{2,4}|[A-Za-z]{3,9} \d{1,2}, \d{4})"
+BANKS = [("Scapia", r"scapia"), ("OneCard", r"one\s?card|bobcard one"), ("HDFC", r"\bhdfc\b"), ("Kotak", r"kotak|\bKKBK0"), ("ICICI", r"icici"),
          ("SBI", r"\bsbi\b|state bank of india"), ("Axis", r"axis bank"), ("Bank of Baroda", r"bank of baroda|bobcard")]
 
 
@@ -201,11 +207,11 @@ def _find(pattern, text):
     return m[1].strip() if m else None
 
 
-def _facts(st, doc):
+def _facts(st, doc, kind=None):
     lines = [l.strip() for l in doc.text.splitlines()]
     head = []
     for line in lines[:60]:
-        if parse_date(line)[0]:
+        if parse_date(line)[0] and not re.match(rf"{ANYDATE}\s*(?:to|-|–)\s*{ANYDATE}", line, re.I):
             break
         head.append(line)
     top = "\n".join(head)
@@ -215,15 +221,20 @@ def _facts(st, doc):
             st.bank = bank
             break
     t = doc.text
-    if re.search(r"credit\s?card|minimum amount due|payment due date", top + " " + name, re.I):
+    about = top + " " + name
+    if kind in ("savings", "current"):
+        st.kind = kind
+    elif kind == "card" or not kind and (re.search(r"minimum amount due|payment due date|credit\s?card statement", about, re.I)
+                                         or re.search(r"credit\s?card", about, re.I) and not re.search(r"\bIFSC|\bMICR|account statement|statement of account|savings account|current account", about, re.I)):
         st.kind = "card"
-    elif re.search(r"\bcurrent\b", top + " " + name, re.I):
+    elif re.search(r"\bcurrent\b", about, re.I):
         st.kind = "current"
     holder = _find(r"^(?:account holder|account name|customer name|name)(?: name)?\s*[:,-]*\s*(.{3,60})$", "\n".join(re.sub(r"\s*:\s*", ": ", l) for l in head)) \
         or next((m[1] for l in head if (m := re.match(r"^((?:m/s|mr|mrs|ms|shri|smt)\b\.?\s*[^:\d]{3,60}?)(?:\s+account\b.*)?$", l, re.I))), None) \
-        or _find(r"account number.*\(INR\)\s*-\s*(.{3,60})$", next((l for l in head if "(INR)" in l), ""))
+        or _find(r"account number.*\(INR\)\s*-\s*(.{3,60})$", next((l for l in head if "(INR)" in l), "")) \
+        or _find(r"^([^:\d\n]{3,60})\nCRN\b", top)  # Kotak: the name has no label, the customer number is below it
     st.holder = (holder or "").strip(" :-")
-    number = _find(r"(?:account|card)\s*(?:no|number)\.?\s*[:,-]*\s*((?:(?:visa|rupay|mastercard)\s*)?[_\dXx*]+(?:[ -][\dXx*]{2,})*)", top)
+    number = _find(r"(?:account|card)\s*(?:no|number|#)\.?\s*[:,-]*\s*((?:(?:visa|rupay|mastercard)\s*)?[_\dXx*]+(?:[ -][\dXx*]{2,})*)", top)
     st.last4 = (re.findall(r"\d+$", number or "") or [""])[0][-4:]
     st.opening = to_paise(_find(rf"(?:opening balance|previous balance|balance as on [^:]{{4,14}}|previous statement dues?)\s*(?:\(.*?\))?\s*[:,-]*\s*{NUM}", t))[0]
     st.closing = to_paise(_find(rf"closing balance\s*[:,-]*\s*{NUM}", t))[0]
@@ -285,25 +296,41 @@ def _signs(st):
     return st
 
 
-def parse(doc, layouts=None):
-    """Best reading of the document, or None when the columns are not recognised."""
-    best = None
+def score(st):
+    return {"ok": 2, "unchecked": 1, "mismatch": 0}[st.status], len(st.rows)
+
+
+def read_grid(doc, grid, layouts, kind=None, known=None):
+    """One table read as a statement, or None. `known` holds facts the user pointed at, which win over those searched for."""
+    st = Statement(doc.name, ocr=doc.ocr)
+    _facts(st, doc, kind)
+    for k, v in (known or {}).items():
+        setattr(st, k, v)
+    st.rows = _rows(grid, layouts, st.kind == "card")
+    if not st.rows:
+        return None
+    one_column = any(r.hint is None and r.amount > 0 for r in st.rows) and st.kind != "card"
+    if one_column and any(r.balance is not None for r in st.rows):
+        _signs(st)
+    check(st)
+    st.start = st.start or min(r.date for r in st.rows)
+    st.end = st.end or max(r.date for r in st.rows)
+    return st
+
+
+def parse(doc, layouts=None, kind=None):
+    """Best reading of the document, or None when the columns are not recognised. `kind` is the user's word on "bank" or "card"."""
+    found = []
     for grid in doc.candidates:
-        st = Statement(doc.name, ocr=doc.ocr)
-        _facts(st, doc)
-        st.rows = _rows(grid, layouts or {}, st.kind == "card")
-        if not st.rows:
+        if not (st := read_grid(doc, grid, layouts or {}, kind)):
             continue
-        one_column = any(r.hint is None and r.amount > 0 for r in st.rows) and st.kind != "card"
-        if one_column and any(r.balance is not None for r in st.rows):
-            _signs(st)
-        check(st)
-        st.start = st.start or min(r.date for r in st.rows)
-        st.end = st.end or max(r.date for r in st.rows)
-        score = ({"ok": 2, "unchecked": 1, "mismatch": 0}[st.status], len(st.rows))
-        if best is None or score > best[0]:
-            best = (score, st)
-    return best[1] if best else None
+        found.append(st)
+        # A running balance that adds up proves a bank account, even if the page advertises credit cards
+        if st.kind == "card" and not kind and len(st.rows) > 1 and all(r.balance is not None for r in st.rows):
+            bank = read_grid(doc, grid, layouts or {}, "bank")
+            if bank.status == "ok":
+                found.append(bank)
+    return max(found, key=score, default=None)
 
 
 def parse_deel(doc):

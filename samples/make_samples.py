@@ -13,6 +13,7 @@ from pypdf import PdfReader, PdfWriter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 OUT = Path(__file__).parent
@@ -265,4 +266,49 @@ with open(OUT / "16_bank_messages.csv", "w", newline="") as f:
         ["2026-11-19 13:29", "VM-HDFCBK-T", "123456 is your OTP for Rs.1999.00 at GADGET EXAMPLE. Do not share it.", "ignored: OTP"],
         ["2026-11-19 14:02", "+910000000000", "HDFC Bank: Rs.49999 debited from A/C *1234. Not you? Click example.invalid/verify", "ignored: not a bank sender, warn user"],
         ["2026-12-27 19:20", "VM-HDFCBK-S", "Sent Rs.1450.00 From HDFC Bank A/C *1234 To FRESHBASKET GROCERS On 27/12/26 Ref 636111223344", "pending: December statement not imported"]])
+# 17. Kotak savings PDF, 2026 layout: bold text drawn twice, one signed amount column, newest first,
+# the time under the date, no label before the name, and the table running on to a page without a heading
+rows, close = running("47320", [
+    ("01 Nov 2026", "NEFT EXAMPLE TECH PVT LTD|SALARY OCT 2026", "NEFTINW-0091", "95400"),
+    ("05 Nov 2026", "NACH-EXAMPLE MUTUAL FUND-SIP", "NACH-7781", "-5000"),
+    ("14 Nov 2026", "UPI/Style Street|Clothing/631800776655/Paid via example|app", "UPI-631800776655", "-4299"),
+    ("14 Nov 2026", "UPI/STYLE STREET/631800776699|/REFUND", "UPI-631800776699", "1299.50"),
+    ("30 Nov 2026", "CHRG: DEBIT CARD ANNUAL FEE", "CHG-0031", "-305.62"),
+])
+c = Canvas(str(OUT / "17_kotak_savings.pdf"), pagesize=A4)
+
+
+def put(x, y, text, size=7, bold=False):
+    c.setFont("Helvetica", size)
+    for dy in (0, 1.68) if bold else (0,):
+        c.drawString(x, y + dy, text)
+
+
+put(56, 730, "Account Statement", 20)
+put(334, 728, "Account # 9000002468 SAVINGS", 10, True)
+put(334, 714, "Branch Pune - Example Road")
+put(56, 698, "01 Nov 2026 - 30 Nov 2026", 7, True)
+put(56, 657, "Kavya Mehta", 8, True)
+for n, (left, right) in enumerate([("CRN XXXXXX246", ""), ("12 Example Road", "Nominee Registered"), ("Pune", "IFSC KKBK0000000"), ("Maharashtra", "MICR 000000000")]):
+    put(56, 642 - 12 * n, left)
+    put(282, 642 - 12 * n, right)
+for x, t in ((62, "#"), (76, "TRANSACTION DATE"), (153, "VALUE DATE"), (202, "TRANSACTION DETAILS"), (329, "CHQ / REF NO."), (400, "DEBIT/CREDIT"), (484, "BALANCE")):
+    put(x, 543, t)
+y = 517
+for n, (d, t, r, o, i, b) in enumerate(reversed(rows), 1):
+    if n == 4:
+        put(56, 40, f"{NOTE}   Page 1 of 2")
+        c.showPage()
+        y = 780
+    for x, v in ((62, str(n)), (76, d), (153, d), (329, r)):
+        put(x, y, v)
+    put(76, y - 10, "09:15 AM")
+    for k, part in enumerate(t.split("|")):
+        put(202, y - 10 * k, part)
+    amount = f"-{money(o)}" if o else f"+{money(i)}"
+    put(461 - c.stringWidth(amount, "Helvetica", 7), y, amount)
+    put(523 - c.stringWidth(money(b), "Helvetica", 8), y, money(b), 8, True)
+    y -= 40
+put(56, 40, f"{NOTE}   Page 2 of 2")
+c.save()
 print("wrote", len(list(OUT.glob("[0-9]*"))), "samples")

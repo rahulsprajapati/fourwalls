@@ -99,7 +99,7 @@ uv run pytest -q -n 6
 
 - A payment counts as recurring only when it repeats at even gaps: monthly, quarterly or yearly. Bank messages are not used for this until their statement is imported.
 
-- Bank layouts were built from made-up samples. If a real one is not recognised, the app asks what each column is.
+- Bank layouts were built from made-up samples. If a PDF is read wrongly, open it in Import, choose "Point at the data on the page" and drag over each column. The template is remembered for later statements with the same table heading. Other files ask what each column is.
 - Reminders and phone access need the Mac awake and Fourwalls running. "Start at login" in Settings keeps it running.
 - Tax figures are estimates to plan with, not a return. Gains leave out charges, bonuses and splits, and a fund counts as equity unless its name says debt.
 - Text in scanned statements needs macOS.

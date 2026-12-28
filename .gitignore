@@ -15,3 +15,4 @@ Fourwalls Messages.app/
 Fourwalls-*.xlsx
 .env*
 .claude/settings.local.json
+/*.pdf

@@ -20,3 +20,45 @@ document.querySelectorAll('[data-tip]').forEach(g => {
   ['mouseleave', 'blur'].forEach(n => g.addEventListener(n, () => { tip.hidden = true; }));
 });
 document.querySelector('.side a[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+document.querySelectorAll('form[data-map]').forEach(form => {
+  const sheets = [...form.querySelectorAll('.sheet')], picks = [...form.querySelectorAll('[name=pick]')].filter(p => p.value), columns = new Set(['date', 'desc', 'ref', 'debit', 'credit', 'amount', 'drcr', 'balance']);
+  const field = n => form.elements['box_' + n], chosen = () => picks.find(p => p.checked), read = n => field(n).value ? field(n).value.split(',').map(Number) : null;
+  const save = (n, b) => { field(n).value = b ? [b[0], ...b.slice(1).map(v => Math.min(1, Math.max(0, v)).toFixed(4))].join(',') : ''; draw(); };
+  const draw = () => {
+    form.querySelectorAll('.box').forEach(b => b.remove());
+    sheets.forEach(s => s.classList.toggle('marking', !!chosen()));
+    picks.forEach(p => {
+      const b = read(p.value), column = columns.has(p.value);
+      form.querySelector(`[data-clear="${p.value}"]`).hidden = !b;
+      if (b) sheets.filter(s => column || +s.dataset.page === b[0]).forEach(s => {
+        const e = document.createElement('div');
+        e.className = 'box' + (column ? ' column' : '') + (p.checked ? ' on' : '');
+        e.append(Object.assign(document.createElement('span'), { textContent: p.dataset.label }));
+        Object.assign(e.style, { left: b[1] * 100 + '%', width: (b[3] - b[1]) * 100 + '%', top: column ? 0 : b[2] * 100 + '%', height: column ? '100%' : (b[4] - b[2]) * 100 + '%' });
+        s.append(e);
+      });
+    });
+  };
+  sheets.forEach(s => {
+    const page = +s.dataset.page, at = e => { const r = s.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+    let from = null, before = null;
+    s.addEventListener('pointerdown', e => { if (!chosen() || e.button) return; e.preventDefault(); s.focus({ preventScroll: true }); from = at(e); before = read(chosen().value); s.setPointerCapture(e.pointerId); });
+    s.addEventListener('pointermove', e => { if (!from) return; const to = at(e); save(chosen().value, [page, Math.min(from[0], to[0]), Math.min(from[1], to[1]), Math.max(from[0], to[0]), Math.max(from[1], to[1])]); });
+    s.addEventListener('pointerup', () => { if (!from) return; from = null; const b = read(chosen().value); if (!b || b[3] - b[1] < .01) save(chosen().value, before); });
+    s.addEventListener('pointercancel', () => { if (from) { from = null; save(chosen().value, before); } });
+    s.addEventListener('keydown', e => {
+      const p = chosen(), move = { ArrowLeft: [-.005, 0], ArrowRight: [.005, 0], ArrowUp: [0, -.005], ArrowDown: [0, .005] }[e.key];
+      if (!p || !(move || e.key === 'Enter')) return;
+      e.preventDefault();
+      const b = read(p.value);
+      if (!b) return save(p.value, [page, .4, .1, .6, .14]);
+      if (!move) return;
+      if (!e.shiftKey) { b[1] += move[0]; b[2] += move[1]; }
+      b[3] += move[0]; b[4] += move[1];
+      if (b[3] - b[1] >= .01 && b[4] > b[2] && b[1] >= 0 && b[2] >= 0 && b[3] <= 1 && b[4] <= 1) save(p.value, b);
+    });
+  });
+  form.querySelectorAll('[name=pick]').forEach(p => p.addEventListener('change', draw));
+  form.querySelectorAll('[data-clear]').forEach(b => b.addEventListener('click', () => save(b.dataset.clear, null)));
+  draw();
+});

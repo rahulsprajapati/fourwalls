@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% block title %}Point at the data in {{ up.name }}: Fourwalls{% endblock %}
+{% macro pick(name, text, need=False) %}<div class="pick"><label class="tick"><input type="radio" name="pick" value="{{ name }}" data-label="{{ text }}"> {{ text }}{{ ' (needed)' if need }}</label><button type="button" class="quiet" data-clear="{{ name }}" aria-label="Clear {{ text }}" hidden>Clear</button><input type="hidden" name="box_{{ name }}" value="{{ boxes[name] }}"></div>{% endmacro %}
+{% block main %}<h1>Point at the data</h1>
+<p class="lead">Choose an item, then drag over it on the page. Do this once and Fourwalls remembers it for this bank's later statements.</p>
+{% if problem %}<p class="warn" role="alert">{{ problem }}</p>{% endif %}
+{% if seen %}<h2>What was inside your boxes</h2>{% if seen[1] %}<div class="scroll"><table><thead><tr>{% for h in seen[0] %}<th>{{ h }}</th>{% endfor %}</tr></thead><tbody>{% for r in seen[1] %}<tr>{% for x in r %}<td>{{ x }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div><p class="hint">Each transaction needs a full date with its year, and an amount on the same line or just below. If a value is in the wrong column, move or widen that box.</p>{% else %}<p>Nothing. The text of this PDF is not where it appears on the page.</p>{% endif %}{% endif %}
+<form method="post" action="/import/{{ key }}/map" class="mapper" data-map>
+<div class="picks panel stack">
+<div class="row"><label>Bank<input name="bank" value="{{ bank }}" required maxlength="40"></label><label>This is a<select name="kind">{% for k in ('savings', 'current', 'card') %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ {'savings': 'Savings account', 'current': 'Current account', 'card': 'Credit card'}[k] }}</option>{% endfor %}</select></label></div>
+<fieldset><legend>Columns</legend><p class="hint">Make each box as wide as the widest entry. Its height does not matter: it covers every page.</p>
+{% for k, l in roles.items() %}{{ pick(k, l, k in ('date', 'desc')) }}{% endfor %}
+<p class="hint">Also mark either one amount column, or both money out and money in. Mark the balance if there is one, so the statement can be checked.</p></fieldset>
+<details {{ 'open' if has_fields }}><summary>Details at the top of the statement</summary><p class="hint">Only if Fourwalls gets them wrong. Drag a box around the value itself, in a spot that stays the same every month.</p>{% for k, l in fields.items() %}{{ pick(k, l) }}{% endfor %}</details>
+<label class="tick"><input type="radio" name="pick" value="" checked> Just scroll the page</label>
+<button>Read the statement</button></div>
+<div class="sheets">{% for n in range(pages) %}<div class="sheet" data-page="{{ n }}" tabindex="0" role="application" aria-label="Page {{ n + 1 }}. Choose an item, press Enter to place its box, arrow keys to move it, and Shift with arrow keys to resize it."><img src="/import/{{ key }}/page/{{ n }}" width="{{ sizes[n][0]|int }}" height="{{ sizes[n][1]|int }}" alt="Page {{ n + 1 }} of the statement" draggable="false"></div>{% endfor %}
+{% if more %}<p class="hint">The other {{ more }} pages are read with the same columns.</p>{% endif %}</div></form>
+<details><summary>Still wrong? Get help without sharing the statement</summary><p class="hint">This is the layout only. Every digit is a 9 and every letter an x, except column titles, months and Dr or Cr. Lengths of words and amounts still show, so read it before you share it.</p><label>Layout<textarea readonly rows="10">{{ layout }}</textarea></label></details>{% endblock %}

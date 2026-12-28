@@ -29,6 +29,7 @@ class Doc:
     # Different ways of reading the same file; the parser keeps whichever passes its checks.
     candidates: list = field(default_factory=list)
     ocr: bool = False
+    pages: list = field(default_factory=list)  # PDFs only: (width, height, words with positions)
 
 
 def read(data: bytes, name: str, password: str | None = None) -> Doc:
@@ -142,6 +143,21 @@ def _text(data, name):
     return _doc(name, [[c.strip() for c in r] for r in csv.reader(io.StringIO(text), delimiter=delim)])
 
 
+def _once():
+    """Page filter that drops repeats of a letter in the same spot: some banks print bold by drawing text twice."""
+    seen = {}
+
+    def keep(o):
+        if o["object_type"] != "char":
+            return True
+        x = int(o["x0"])
+        if any(abs(o["x0"] - x0) < 1 and abs(o["top"] - top) < 3 for k in (x - 1, x, x + 1) for x0, top in seen.get((o["text"], k), ())):
+            return False
+        seen.setdefault((o["text"], x), []).append((o["x0"], o["top"]))
+        return True
+    return keep
+
+
 def _pdf(data, name, password):
     try:
         pdf = pdfplumber.open(io.BytesIO(data), password=password or "")
@@ -150,24 +166,38 @@ def _pdf(data, name, password):
             raise NeedPassword from e
         raise
     with pdf:
-        pages, tables, texts, ocr = [], [], [], False
+        pages, sizes, tables, texts, ocr = [], [], [], [], False
         for page in pdf.pages:
-            words = page.extract_words(keep_blank_chars=False, x_tolerance=1.5)
+            clean = page.filter(_once())
+            words = clean.extract_words(keep_blank_chars=False, x_tolerance=1.5)
             if len(words) < 5 and page.images:
                 buf = io.BytesIO()
                 page.to_image(resolution=200).original.save(buf, "PNG")
                 words, ocr = _ocr(buf.getvalue()), True
+                sizes.append((600, 600 * page.height / page.width))
             else:
-                texts.append(page.extract_text() or "")
-                for t in page.extract_tables():
+                x, y = page.bbox[:2]
+                words = [{**w, "x0": w["x0"] - x, "x1": w["x1"] - x, "top": w["top"] - y, "bottom": w["bottom"] - y} for w in words]
+                sizes.append((page.width, page.height))
+                texts.append(clean.extract_text(x_tolerance=1.5) or "")
+                for t in clean.extract_tables({"text_x_tolerance": 1.5}):
                     tables += [[" ".join((c or "").split()) for c in r] for r in t] + [[]]
             pages.append(words)
     doc = _from_words(name, pages, ocr)
+    doc.pages = [(*size, words) for size, words in zip(sizes, pages)]
     if texts and not ocr:
         doc.text = "\n".join(texts)
     if tables:
         doc.candidates.insert(0, tables)
     return doc
+
+
+def picture(data, password, number):
+    """One PDF page as a PNG for the screen."""
+    with pdfplumber.open(io.BytesIO(data), password=password or "") as pdf:
+        out = io.BytesIO()
+        pdf.pages[number].to_image(resolution=130).original.save(out, "PNG")
+        return out.getvalue()
 
 
 def _ocr(image: bytes):
