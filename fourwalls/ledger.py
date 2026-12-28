@@ -121,9 +121,10 @@ def similar(a, b):
     return SequenceMatcher(None, " ".join(a), " ".join(b)).ratio() >= 0.88
 
 
-def owners(c):
-    return c.execute("SELECT e.*, p.name AS parent_name FROM entities e LEFT JOIN entities p ON p.id=e.parent WHERE e.merged_into IS NULL "
-                     "ORDER BY COALESCE(e.parent, e.id), e.parent IS NOT NULL, e.id").fetchall()
+def owners(c, staff=False):
+    """The family, and employees too when asked."""
+    return c.execute("SELECT e.*, p.name AS parent_name FROM entities e LEFT JOIN entities p ON p.id=e.parent WHERE e.merged_into IS NULL " + ("" if staff else "AND e.staff=0 ") +
+                     "ORDER BY e.staff, COALESCE(e.parent, e.id), e.parent IS NOT NULL, e.id").fetchall()
 
 
 def match_owner(c, holder):
@@ -137,19 +138,29 @@ def match_owner(c, holder):
     return None, [e for e in everyone if not e["merged_into"] and similar(e["name"], holder)]
 
 
-def add_entity(c, name, kind, parent=None):
+def add_entity(c, name, kind, parent=None, staff=False):
     name = re.sub(TITLES, "", name.strip(), flags=re.I).strip()
     if not name:
         raise ValueError("Enter a name.")
     if kind not in ("person", "business", "huf"):
         raise ValueError("Choose person, business or HUF.")
     if kind == "business":
-        p = c.execute("SELECT kind FROM entities WHERE id=? AND merged_into IS NULL", (parent,)).fetchone()
+        p = c.execute("SELECT kind, staff FROM entities WHERE id=? AND merged_into IS NULL", (parent,)).fetchone()
         if not p or p["kind"] == "business":
             raise ValueError("Choose the person or HUF this business belongs to.")
     else:
         parent = None
-    return c.execute("INSERT INTO entities(name,kind,parent) VALUES(?,?,?)", (name.title() if name.isupper() and kind != "huf" else name, kind, parent)).lastrowid
+    staff = p["staff"] if parent else staff
+    return c.execute("INSERT INTO entities(name,kind,parent,staff) VALUES(?,?,?,?)", (name.title() if name.isupper() and kind != "huf" else name, kind, parent, int(staff))).lastrowid
+
+
+def set_staff(c, who, on):
+    """An employee's accounts can be looked at, but are never part of the family's totals, tax or transfers."""
+    if not c.execute("SELECT 1 FROM entities WHERE id=? AND merged_into IS NULL AND kind<>'business'", (who,)).fetchone():
+        raise ValueError("Choose a person or an HUF.")
+    c.execute("UPDATE entities SET staff=? WHERE ? IN (id, parent, merged_into)", (int(on), who))
+    refresh(c)
+    c.commit()
 
 
 def merge(c, a, b):
@@ -159,6 +170,8 @@ def merge(c, a, b):
         raise ValueError("Choose two different people.")
     if x["kind"] != y["kind"]:
         raise ValueError("A person, a business and an HUF are separate for tax and cannot be merged.")
+    if x["staff"] != y["staff"]:
+        raise ValueError("One of them is marked as an employee and the other is not.")
     if c.execute("SELECT 1 FROM entities WHERE merged_into=? OR parent=?", (a, a)).fetchone():
         raise ValueError(f"{x['name']} already has a business or another merged name. Merge the other way round.")
     c.execute("UPDATE entities SET merged_into=? WHERE id=?", (b, a))
@@ -266,7 +279,7 @@ def refresh(c):
     messages.reconcile(c)
     rules = c.execute("SELECT * FROM rules ORDER BY length(pattern) DESC").fetchall()
     c.execute("UPDATE tx SET pair=NULL WHERE (statement_id IS NOT NULL OR msg_id IS NOT NULL) AND pair NOT IN (SELECT id FROM tx WHERE dup_of IS NULL)")
-    for t in c.execute("SELECT * FROM v WHERE (statement_id IS NOT NULL OR msg_id IS NOT NULL) AND src<>'user'").fetchall():
+    for t in c.execute("SELECT * FROM every WHERE (statement_id IS NOT NULL OR msg_id IS NOT NULL) AND src<>'user'").fetchall():
         kind, cat, pct = classify(t["descr"], t["amount"], t["acct_type"], rules)
         works = t["owner_kind"] == "business" or t["acct_type"] == "current"
         own = pct is not None
@@ -290,7 +303,7 @@ def _pair_transfers(c):
     for t in rows:
         if t["amount"] > 0:
             into.setdefault(t["amount"], []).append(t)
-    names = [norm(e["name"]) for e in c.execute("SELECT name FROM entities")]
+    names = [norm(e["name"]) for e in c.execute("SELECT name FROM entities WHERE staff=0")]
     used = set()
 
     def link(a, b):
@@ -324,7 +337,7 @@ def wallet(c, entity):
 def _sync_cash(c):
     """Each ATM withdrawal or cash deposit has a mirror entry in a cash wallet."""
     c.execute("DELETE FROM tx WHERE statement_id IS NULL AND src='mirror' AND pair NOT IN "
-              "(SELECT id FROM tx WHERE dup_of IS NULL AND category IN('Cash withdrawal','Cash deposit'))")
+              "(SELECT id FROM v WHERE category IN('Cash withdrawal','Cash deposit'))")
     for t in c.execute("SELECT * FROM v WHERE acct_type NOT IN('cash') AND category IN('Cash withdrawal','Cash deposit') "
                        "AND id NOT IN (SELECT pair FROM tx WHERE src='mirror')").fetchall():
         c.execute("INSERT INTO tx(account_id,date,amount,descr,kind,category,src,pair) VALUES(?,?,?,?,'transfer',?,'mirror',?)",
@@ -332,7 +345,7 @@ def _sync_cash(c):
 
 
 def edit(c, tid, kind, category, biz_pct, note="", remember=""):
-    t = c.execute("SELECT * FROM v WHERE id=?", (tid,)).fetchone()
+    t = c.execute("SELECT * FROM every WHERE id=?", (tid,)).fetchone()
     if not t or t["src"] == "mirror":
         raise ValueError("That transaction cannot be edited here.")
     if kind not in KINDS or category not in CATEGORIES or not 0 <= biz_pct <= 100:

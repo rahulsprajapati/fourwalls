@@ -30,6 +30,7 @@ class Doc:
     candidates: list = field(default_factory=list)
     ocr: bool = False
     pages: list = field(default_factory=list)  # PDFs only: (width, height, words with positions)
+    heading: tuple = ()  # the first table heading found by position: (its cells, {role: cell number})
 
 
 def read(data: bytes, name: str, password: str | None = None) -> Doc:
@@ -166,7 +167,7 @@ def _pdf(data, name, password):
             raise NeedPassword from e
         raise
     with pdf:
-        pages, sizes, tables, texts, ocr = [], [], [], [], False
+        pages, sizes, tables, ruled, ocr = [], [], [], [], False
         for page in pdf.pages:
             clean = page.filter(_once())
             words = clean.extract_words(keep_blank_chars=False, x_tolerance=1.5)
@@ -179,14 +180,16 @@ def _pdf(data, name, password):
                 x, y = page.bbox[:2]
                 words = [{**w, "x0": w["x0"] - x, "x1": w["x1"] - x, "top": w["top"] - y, "bottom": w["bottom"] - y} for w in words]
                 sizes.append((page.width, page.height))
-                texts.append(clean.extract_text(x_tolerance=1.5) or "")
-                for t in clean.extract_tables({"text_x_tolerance": 1.5}):
-                    tables += [[" ".join((c or "").split()) for c in r] for r in t] + [[]]
+                for t in clean.find_tables():
+                    grid = t.extract(x_tolerance=1.5)
+                    if any(sum(bool(AMOUNT.match(l.strip())) for l in (c or "").split("\n")) > 1 for r in grid for c in r):
+                        # No lines between the rows, so each cell holds many: only the columns can be used
+                        ruled += [[(b[0] - x, b[2] - x) for b in r.cells if b] for r in t.rows]
+                    else:
+                        tables += [[" ".join((c or "").split()) for c in r] for r in grid] + [[]]
             pages.append(words)
-    doc = _from_words(name, pages, ocr)
+    doc = _from_words(name, pages, ocr, ruled)
     doc.pages = [(*size, words) for size, words in zip(sizes, pages)]
-    if texts and not ocr:
-        doc.text = "\n".join(texts)
     if tables:
         doc.candidates.insert(0, tables)
     return doc
@@ -235,11 +238,17 @@ def _lines(words):
     lines = []
     for w in sorted(words, key=lambda w: (w["top"] + w["bottom"]) / 2):
         mid = (w["top"] + w["bottom"]) / 2
-        if lines and mid - lines[-1][0] <= 3.5:
+        if lines and mid - lines[-1][0] <= 3.5:  # large print is often a little off its row
             lines[-1][1].append(w)
         else:
             lines.append([mid, [w]])
-    return [(mid, sorted(ws, key=lambda w: w["x0"])) for mid, ws in lines]
+    out = []
+    for mid, ws in lines:  # large print is often half a line off its row: join it where the words fit side by side
+        if out and mid - out[-1][0] <= 0.5 * max(w["bottom"] - w["top"] for w in ws + out[-1][1]) and not any(a["x0"] < b["x1"] and b["x0"] < a["x1"] for a in ws for b in out[-1][1]):
+            out[-1][1].extend(ws)
+        else:
+            out.append((mid, ws))
+    return [(mid, sorted(ws, key=lambda w: w["x0"])) for mid, ws in out]
 
 
 def _cells(line):
@@ -253,13 +262,13 @@ def _cells(line):
     return cells
 
 
-AMOUNT = re.compile(r"[+-]?(?:₹|Rs\.?)?[\d,]+\.\d{2}(?:cr|dr)?$", re.I)
+AMOUNT = re.compile(r"[+-]?(?:₹|Rs\.?)?[\d,]+\.\d{2}(?:cr|dr|c|d)?$", re.I)
 
 
-def _from_words(name, pages, ocr=False):
+def _from_words(name, pages, ocr=False, ruled=()):
     """Rebuilds columns from word positions, for PDFs without ruled lines and for scans."""
     text, columns, fallback = [], [], [["Date", "Description", "Amount", "Balance"]]
-    cols, roles = None, {}
+    cols, roles, first = None, {}, ()
     for words in pages:
         last = None
         for mid, line in _lines(words):
@@ -271,7 +280,12 @@ def _from_words(name, pages, ocr=False):
             last = mid
             found = header_roles([c["text"] for c in cells])
             if found:
+                for edges in ruled:  # headings are often centred, so the drawn columns say better where the entries below begin
+                    if len(edges) == len(cells) and all(a <= (c["x0"] + c["x1"]) / 2 <= b for c, (a, b) in zip(cells, edges)):
+                        cells = [{**c, "x0": a, "x1": b} for c, (a, b) in zip(cells, edges)]
+                        break
                 cols, roles = cells, found
+                first = first or (cells, found)
                 columns.append([c["text"] for c in cells])
             elif not cols:
                 columns.append([c["text"] for c in cells])
@@ -288,12 +302,12 @@ def _from_words(name, pages, ocr=False):
                 columns.append(row)
             # Plain "date, words, amount(s)" lines, for layouts with unusual headings
             day, rest = parse_date(joined)
-            tail = re.search(r"((?:\s+[+-]?(?:₹|Rs\.?)?\s?[\d,]+\.\d{2}(?:\s?(?:cr|dr)\b)?){1,3})\s*$", rest or "", re.I)
+            tail = re.search(r"((?:\s+[+-]?(?:₹|Rs\.?)?\s?[\d,]+\.\d{2}(?:\s?(?:cr|dr|c|d)\b)?){1,3})\s*$", rest or "", re.I)
             if day and tail:
-                nums = [n for n in re.findall(r"[+-]?(?:₹|Rs\.?)?\s?[\d,]+\.\d{2}(?:\s?(?:cr|dr)\b)?", tail[1], re.I) if to_paise(n)[0] is not None]
+                nums = [n for n in re.findall(r"[+-]?(?:₹|Rs\.?)?\s?[\d,]+\.\d{2}(?:\s?(?:cr|dr|c|d)\b)?", tail[1], re.I) if to_paise(n)[0] is not None]
                 words_before = rest[:tail.start()].strip()
                 if len(nums) > 1 and words_before[-3:] in CURRENCIES:  # "USD 20.00  1,808.00": the first is not rupees
                     words_before += " " + nums.pop(0).strip()
                 fallback.append([day.strftime("%d/%m/%Y"), words_before, nums[-2] if len(nums) > 1 else nums[-1],
                                  nums[-1] if len(nums) > 1 else ""])
-    return Doc(name, "\n".join(text), [columns, fallback], ocr)
+    return Doc(name, "\n".join(text), [columns, fallback], ocr, heading=first)

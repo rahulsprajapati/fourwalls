@@ -72,6 +72,22 @@ def window(url):
     webview.start()
 
 
+def close_window():
+    import webview
+    for w in webview.windows:
+        w.destroy()
+
+
+def start_again(folder, port, token, window=False):
+    """Runs Fourwalls afresh, with any new code. The private link stays the same, so windows that are already open can carry on."""
+    env = {**os.environ, "FOURWALLS_TOKEN": token}
+    if window:  # a process that has shown a window cannot safely be replaced in place
+        subprocess.Popen(_command(folder, port), cwd=ROOT, env=env, start_new_session=True)
+    else:  # in place, so launchd still sees the program it started
+        os.chdir(ROOT)
+        os.execve(sys.executable, _command(folder, port, "--serve"), env)
+
+
 def make_app(folder, port, where=ROOT):
     """A double-click Fourwalls.app that points at this folder."""
     import shlex

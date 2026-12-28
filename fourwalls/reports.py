@@ -23,6 +23,11 @@ def scope(owner=None, account=None, only=None):
     return "", []
 
 
+def view(*chosen):
+    """Employees are seen only when one person or account is asked for."""
+    return "every" if any(chosen) else "v"
+
+
 def summary(c, start, end, owner=None, account=None):
     sql, args = scope(owner, account)
     r = c.execute(f"""SELECT COALESCE(SUM(CASE WHEN kind='income' THEN amount END),0) AS income,
@@ -33,7 +38,7 @@ def summary(c, start, end, owner=None, account=None):
       -COALESCE(SUM(CASE WHEN kind='charge' THEN amount END),0) AS charges,
       COALESCE(SUM(CASE WHEN category='Cash withdrawal' AND acct_type<>'cash' THEN -amount END),0) AS atm,
       COALESCE(SUM(CASE WHEN amount>0 THEN amount END),0) AS money_in, -COALESCE(SUM(CASE WHEN amount<0 THEN amount END),0) AS money_out
-      FROM v WHERE date BETWEEN ? AND ?{sql}""", [start, end, *args]).fetchone()
+      FROM {view(owner, account)} WHERE date BETWEEN ? AND ?{sql}""", [start, end, *args]).fetchone()
     d = dict(r)
     d["available"] = d["income"] - d["business"] - d["tax"]
     d["left"] = d["available"] - d["spent"] - d["invested"]
@@ -54,9 +59,9 @@ def balance(c, acc, end):
     return r[0] if r else None
 
 
-def accounts(c):
+def accounts(c, staff=False):
     return [dict(r) for r in c.execute("SELECT a.id, a.bank, a.type, a.last4, a.cash_limit, o.id AS owner, o.name AS owner_name, o.kind AS owner_kind, COALESCE(o.parent,o.id) AS root "
-            "FROM accounts a JOIN entities e ON e.id=a.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) ORDER BY root, o.parent IS NOT NULL, o.id, a.type='cash', a.id")]
+            "FROM accounts a JOIN entities e ON e.id=a.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) WHERE o.staff IN (0,?) ORDER BY o.staff, root, o.parent IS NOT NULL, o.id, a.type='cash', a.id", (int(staff),))]
 
 
 def overview(c, start, end):
@@ -80,7 +85,7 @@ def spending(c, start, end, group, owner=None, account=None, part="all", only=No
     label = {"day": "date", "week": "date(date,'weekday 0','-6 days')", "month": "substr(date,1,7)", "year": "substr(date,1,4)"}[group]
     amt = {"all": "amount", "personal": f"amount-{BIZ}", "business": BIZ}[part]
     sql, args = scope(owner, account, only)
-    where = f"FROM v WHERE kind IN('expense','charge','refund') AND date BETWEEN ? AND ?{sql}"
+    where = f"FROM {view(owner, account, only)} WHERE kind IN('expense','charge','refund') AND date BETWEEN ? AND ?{sql}"
     a = [start, end, *args]
     over = dict((r[0], r[1]) for r in c.execute(f"SELECT {label}, -SUM({amt}) {where} GROUP BY 1", a))
     cats = [(r[0], r[1]) for r in c.execute(f"SELECT category, -SUM({amt}) {where} GROUP BY 1 HAVING SUM({amt})<>0 ORDER BY 2 DESC", a)]
@@ -120,10 +125,19 @@ def month_range(month):
     return f"{month}-01", f"{month}-{calendar.monthrange(y, m)[1]}"
 
 
-def cashflow(c, months, owner=None, account=None):
+def period_range(key):
+    """First and last day of "2026-11", "2026", "fy2026" (April 2026 to March 2027) or "all"."""
+    if key == "all":
+        return "0000-01-01", "9999-12-31"
+    if key.startswith("fy"):
+        return f"{key[2:]}-04-01", f"{int(key[2:]) + 1}-03-31"
+    return month_range(key) if "-" in key else (f"{key}-01-01", f"{key}-12-31")
+
+
+def cashflow(c, periods, owner=None, account=None):
     out = []
-    for m in months:
-        s = summary(c, *month_range(m), owner, account)
+    for m in periods:
+        s = summary(c, *period_range(m), owner, account)
         out.append({"month": m, **s})
     return out
 
@@ -215,7 +229,7 @@ def dues(c, today=None):
     """The latest bill of each card. It counts as paid when marked by hand or when a bank payment of the exact amount follows it."""
     today, out, used = today or date.today(), [], set()
     for s in c.execute("SELECT s.*, a.bank, a.last4, o.name AS owner_name FROM statements s JOIN accounts a ON a.id=s.account_id JOIN entities e ON e.id=a.entity_id "
-                       "JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) WHERE a.type='card' AND s.due_date IS NOT NULL AND s.total_due>0 "
+                       "JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) WHERE o.staff=0 AND a.type='card' AND s.due_date IS NOT NULL AND s.total_due>0 "
                        "AND s.id=(SELECT id FROM statements WHERE account_id=a.id ORDER BY end DESC, id DESC LIMIT 1) ORDER BY s.due_date, s.id").fetchall():
         d = dict(s)
         d["days"] = (date.fromisoformat(s["due_date"]) - today).days

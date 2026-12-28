@@ -205,7 +205,7 @@ def add_gold(c, entity, day, grams, amount, sell=False):
 
 # ---------- holdings and gains ----------
 
-_OWNER = "SELECT x.*, f.kind, f.source, f.as_of AS file_as_of, o.id AS owner, o.name AS owner_name, COALESCE(o.parent,o.id) AS root FROM {} x JOIN invest_files f ON f.id=x.file_id JOIN entities e ON e.id=f.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id)"
+_OWNER = "SELECT x.*, f.kind, f.source, f.as_of AS file_as_of, o.id AS owner, o.name AS owner_name, COALESCE(o.parent,o.id) AS root FROM {} x JOIN invest_files f ON f.id=x.file_id JOIN entities e ON e.id=f.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) AND o.staff=0"
 
 
 def _trades(c):
@@ -410,4 +410,4 @@ def net_worth(c, held):
 
 
 def others(c):
-    return [dict(r) for r in c.execute("SELECT x.*, o.id AS owner, o.name AS owner_name, COALESCE(o.parent,o.id) AS root FROM others x JOIN entities e ON e.id=x.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) ORDER BY x.amount<0, x.name")]
+    return [dict(r) for r in c.execute("SELECT x.*, o.id AS owner, o.name AS owner_name, COALESCE(o.parent,o.id) AS root FROM others x JOIN entities e ON e.id=x.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) AND o.staff=0 ORDER BY x.amount<0, x.name")]

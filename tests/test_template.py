@@ -1,22 +1,23 @@
 """Reading a PDF from places pointed at, on a page whose headings say nothing useful."""
+import json
 import re
 
 import pytest
 
 from conftest import S
 from fourwalls import readers, template
-from fourwalls.parse import parse
+from fourwalls.parse import empty, parse, says_empty
 from test_web import ready, upload, web  # noqa: F401  (fixtures)
 
 W, H = 595, 842
 
 
-def pdf(pages):
+def pdf(pages, lines=""):
     """A tiny PDF from [(x, y from the top, text), ...] per page."""
     out = [b"<</Type/Catalog/Pages 2 0 R>>", b"", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
     kids = []
     for items in pages:
-        body = "".join(f"BT /F 8 Tf {x} {H - y} Td ({t}) Tj ET\n" for x, y, t in items).encode()
+        body = (lines + "".join(f"BT /F 8 Tf {x} {H - y} Td ({t}) Tj ET\n" for x, y, t in items)).encode()
         out += [b"<</Length %d>>stream\n%s\nendstream" % (len(body), body),
                 b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]/Resources<</Font<</F 3 0 R>>>>/Contents %d 0 R>>" % (W, H, len(out) + 1)]
         kids.append(b"%d 0 R" % len(out))
@@ -92,6 +93,127 @@ def test_date_styles(style):
 def test_wrapped_remarks_stay_with_their_payment(parts, gap):
     st = template.read(readers.read(table(["01-11-2026", "02-11-2026", "05-11-2026"], parts, gap), "x.pdf"), TABLE)
     assert st.status == "ok" and [r.desc for r in st.rows] == [" ".join([f"P{n}"] * len(p)) for n, p in enumerate(parts)]
+
+
+def bill(a, b, above, head="SBI Card Monthly Statement", more=()):
+    """A card bill whose amounts end in D or C, and whose line above the first row can name the month."""
+    rows = [("20 " + a + " 26", "RAIL TICKETS", "2,745.00 D"), ("09 " + b + " 26", "PAYMENT RECEIVED", "6,310.00 C")]
+    items = [(40, 60, head), *more, (40, 180, "Date"), (130, 180, "Transaction Details"), (450, 180, "Amount"), (130, 192, above.format(a=a, b=b))]
+    return pdf([items + [(x, 210 + 20 * n, v) for n, r in enumerate(rows) for x, v in zip((40, 130, 450), r)]])
+
+
+CARD = {"bank": "SBI", "kind": "card", "fields": {}, "columns": {"date": [30 / W, 100 / W], "desc": [120 / W, 400 / W], "amount": [440 / W, 540 / W]}}
+
+
+@pytest.mark.parametrize("above,head,more", [
+    ("for Statement Period: 19 {a} 26 to 18 {b} 26", "SBI Card Monthly Statement", ()),
+    ("for Statement Period: 19 {a} 26 to 18 {b} 26", "Monthly Statement", ()),  # no bank name to go by
+    ("Offers for {a} shoppers in {b}, terms {a}{b}", "www.sbicard.com", ()),
+    ("TRANSACTIONS FOR ASHA RAO", "SBI Card Monthly Statement", [(40, 120, "Start a SIP, one folio, best NAV")]),  # sounds like a fund statement
+])
+def test_marks_are_reused_next_month(ready, above, head, more):  # noqa: F811
+    path = upload(ready, "a.pdf", bill("Nov", "Dec", above, head, more))
+    assert "adds up" not in ready.post(path + "/map", data={"bank": "SBI", "kind": "card", **boxes(CARD)}).text
+    ready.post(path + "/save", data={"bank": "SBI", "kind": "card", "last4": "72", "owner": "new", "new_name": "Asha", "new_kind": "person", "accept": "on"})
+    assert [r[0] for r in ready.app_store.c.execute("SELECT amount FROM tx ORDER BY date")] == [-274500, 631000]
+    for month, after in (("Dec", "Jan"), ("Jan", "Feb"), ("Apr", "May")):
+        assert "Read with your own template for SBI" in ready.get(upload(ready, "b.pdf", bill(month, after, above, head, more))).text, month
+    # Another bank's statement is not touched
+    assert "your own template" not in ready.get(upload(ready, "01_hdfc_savings.pdf")).text
+
+
+def test_fund_statement_is_not_taken_for_a_bank(ready):  # noqa: F811
+    ready.app_store.c.execute("INSERT INTO layouts VALUES('pdf::datetransactionamountunitsnavunitbalance', ?)", (json.dumps(CARD),))
+    assert "A mutual fund statement" in ready.get(upload(ready, "12_mutual_fund_cas.pdf")).text
+
+
+def test_template_saved_before_months_were_ignored():
+    doc = readers.read(bill("Dec", "Jan", "for Statement Period: 19 {a} 26 to 18 {b} 26"), "b.pdf")
+    assert template.best(doc, {"pdf:SBI:forstatementperiodnovtodec": CARD}, None).template == CARD
+
+
+def onecard(total="700.00"):
+    """No years on the rows, amounts half a line high, a payment told only by its category, "total due" beside another figure, and a worked example on page 2."""
+    one = [(80, 60, "BOBCARD One Credit Card Statement \\(15 Dec 2026 - 14 Jan 2027\\)"), (234, 100, "Opening Balance"), (590, 97, "500.00"), (40, 120, "Total Amount Due"), (234, 120, "Paid via points"), (590, 118, "0.00"),
+           (40, 140, "Payment Due Date"), (40, 154, "02 Feb 2027"), (229, 180, "Total Amount Due"), (590, 178, total),
+           (394, 240, "Transaction"), (42, 246, "Date"), (83, 246, "Merchant Name"), (560, 246, "Amount"), (394, 252, "Type"),
+           (83, 288, "BOOKSHOP.COM"), (42, 300, "20 Dec"), (83, 300, "Online"), (250, 300, "Shopping"), (560, 296, "700.00"),
+           (42, 340, "05 Jan"), (83, 340, "Paid Via Upi"), (250, 340, "Repayments"), (560, 340, "500.00")]
+    return pdf([one, [(40, 100, "Statement Date: March 02, 2021"), (40, 115, "Total Amount Due: Rs.10,000"), (40, 130, "Payment Due Date: March 20, 2021")]])
+
+
+ONE = {"bank": "OneCard", "kind": "card", "fields": {}, "columns": {"date": [38 / W, 80 / W], "desc": [81 / W, 235 / W], "amount": [540 / W, 594 / W]}}
+
+
+def test_bill_without_years_or_credit_marks(ready):  # noqa: F811
+    doc = readers.read(onecard(), "x.pdf")
+    for st in (template.fuller(doc, parse(doc)), template.read(doc, ONE)):
+        assert (st.bank, st.kind, st.status, st.opening, st.total_due) == ("OneCard", "card", "ok", 50000, 70000), st.problem
+        assert [(r.date.isoformat(), r.amount) for r in st.rows] == [("2026-12-20", -70000), ("2027-01-05", 50000)]  # the year turns within the bill
+        assert (st.end.isoformat(), st.due_date.isoformat()) == ("2027-01-14", "2027-02-02")
+        assert st.rows[0].desc.startswith("BOOKSHOP.COM Online")
+    assert template.key(doc, ONE) == "pdf:OneCard:datemerchantnameamount"
+    assert "they add up" in ready.get(upload(ready, "x.pdf", onecard())).text
+    assert parse(readers.read(onecard("900.00"), "x.pdf")).status == "mismatch"  # a wrong total is still caught
+
+
+@pytest.mark.parametrize("name", ["01_hdfc_savings.pdf", "03_hdfc_credit_card.pdf", "05_kotak_credit_card.pdf", "09_bob_onecard.pdf", "10_scapia_visa_rupay.pdf", "14_icici_huf_savings.pdf", "17_kotak_savings.pdf"])
+def test_fuller_leaves_complete_descriptions_alone(name):
+    doc = readers.read((S / name).read_bytes(), name)
+    want = [r.desc for r in parse(doc).rows]
+    assert [r.desc for r in template.fuller(doc, parse(doc)).rows] == want
+
+
+HEAD = [(40, 60, "SBI Card Monthly Statement"), (40, 180, "Date"), (130, 180, "Transaction Details"), (450, 180, "Amount"), (130, 192, "for Statement Period: 19 Dec 26 to 18 Jan 27")]
+WHO = {"bank": "SBI", "kind": "card", "last4": "72", "owner": "new", "new_name": "Asha", "new_kind": "person"}
+
+
+def test_empty_bill_needs_no_marks(ready):  # noqa: F811
+    ready.app_store.c.execute("INSERT INTO layouts VALUES('pdf:SBI:forstatementperiodto', ?)", (json.dumps(CARD),))
+    path = upload(ready, "e.pdf", pdf([HEAD + [(40, 80, "Previous Balance 0.00"), (40, 95, "Total Amount Due 0.00")]]))
+    text = ready.get(path).text
+    assert "has no transactions, and its balance did not change" in text and "Save empty statement" in text
+    assert ready.post(path + "/save", data=WHO).status_code == 400  # dates are needed
+    assert ready.post(path + "/save", data={**WHO, "start": "2027-01-18", "end": "2026-12-19"}).status_code == 400
+    assert ready.post(path + "/save", data={**WHO, "start": "2026-12-19", "end": "2027-01-18"}).status_code == 200
+    s = ready.app_store.c.execute("SELECT * FROM statements").fetchone()
+    assert (s["start"], s["end"], s["total_due"], s["status"]) == ("2026-12-19", "2027-01-18", 0, "ok")
+    for p in ("/", "/import", "/people", "/attention", "/tax", "/plan"):
+        assert ready.get(p).status_code == 200, p
+
+
+def test_empty_bill_seen_for_the_first_time(ready):  # noqa: F811
+    path = upload(ready, "e.pdf", pdf([HEAD + [(40, 80, "Previous Balance 0.00"), (40, 95, "Total Amount Due 0.00")]]))
+    text = ready.get(path).text
+    assert "credit card bill" in text and "has no transactions, and its balance did not change" in text
+
+
+def test_empty_bill_without_totals_or_a_template(ready):  # noqa: F811
+    ready.app_store.c.execute("INSERT INTO layouts VALUES('pdf:SBI:forstatementperiodto', ?)", (json.dumps(CARD),))
+    assert "No transactions in this statement" in ready.get(upload(ready, "e.pdf", pdf([HEAD]))).text  # known layout, nothing to check it with
+    ready.app_store.c.execute("DELETE FROM layouts")
+    path = upload(ready, "f.pdf", pdf([HEAD + [(40, 400, "Page 1")]]))
+    assert "It has no transactions" in ready.get(path).text
+    assert "No transactions in this statement" in ready.post(path + "/empty").text
+    switched = ready.post(path + "/kind", data={"kind": "savings"}).text
+    assert "bank account statement" in switched and "Save empty statement" in switched
+
+
+def test_unread_transactions_are_not_called_empty(ready):  # noqa: F811
+    ready.app_store.c.execute("INSERT INTO layouts VALUES('pdf:SBI:forstatementperiodto', ?)", (json.dumps(CARD),))
+    no_year = [(40, 210, "20 Dec"), (130, 210, "RAIL TICKETS"), (450, 210, "2,745.00")]
+    moved = [(40, 80, "Previous Balance 100.00"), (40, 95, "Total Amount Due 900.00")]
+    for extra in (no_year, moved):
+        assert "Save empty statement" not in ready.get(upload(ready, "e.pdf", pdf([HEAD + extra]))).text
+    # One quiet section does not hide the other's payments
+    card = parse(readers.read(b"Credit Card Statement\nInternational: no transactions found\nDate,Details,Amount\n01/11/2026,A,20.00\n", "x.csv"))
+    assert len(card.rows) == 1
+
+
+@pytest.mark.parametrize("text,yes", [("No transactions found", 1), ("There were no transactions during this period", 1), ("NO TRANSACTIONS", 1), ("No transaction fee on UPI", 0), ("No transaction charges", 0)])
+def test_words_for_empty(text, yes):
+    doc = readers.read(f"Kotak Bank\n{text}\n".encode(), "x.csv")
+    assert says_empty(doc, empty(doc)) == bool(yes)
 
 
 def test_failed_marks_are_explained_and_layout_is_masked(ready):  # noqa: F811
@@ -177,3 +299,35 @@ def test_pages_asked_for_together(ready):  # noqa: F811
     with ThreadPoolExecutor(8) as pool:
         got = list(pool.map(lambda n: ready.get(f"{path}/page/{n % 2}").status_code, range(16)))
     assert got == [200] * 16
+
+
+def hdfc(last="37,330.00"):
+    """Lines between the columns but none between the rows, headings centred over their columns, details over several lines, and a heading on the first page only."""
+    pages = [[("01/06/26", ("UPI-FRESH BASKET GROCERS-FRESHBASKET", "@OKBANK-ABCD0000001-600000000001-UPI"), "0000600000000001", "450.00", "", "9,550.00"),
+              ("02/06/26", ("NEFT CR-ABCD0000002-EXAMPLE SERVICES-", "SALARY JUNE"), "ABCDN000000002", "", "30,000.00", "39,550.00"),
+              ("03/06/26", ("UPI-CITY CAFE-CITYCAFE@OKBANK-ABCD000", "0001-600000000003-LUNCH"), "0000600000000003", "220.00", "", "39,330.00")],
+             [("05/06/26", ("ATW-400000XXXXXX0000-S1ANPU01-PUNE",), "0000000000001234", "2,000.00", "", last)]]
+    out = []
+    for n, rows in enumerate(pages):
+        page = [(36, 40, "HDFC BANK Ltd. Statement of account"), (36, 55, "MR ASHA EXAMPLE"), (340, 55, "Account No : 50100000001234"), (340, 70, "From : 01/06/2026 To : 30/06/2026")]
+        if not n:
+            page += [(42, 113, "Date"), (155, 113, "Narration"), (292, 113, "Chq./Ref.No."), (364, 113, "Value Dt"), (403, 113, "Withdrawal Amt."), (468, 113, "Deposit Amt."), (531, 113, "Closing Balance")]
+        y = 135
+        for day, words, ref, paid, got, left in rows:
+            page += [(36, y, day), (72, y, words[0]), (284, y, ref), (362, y, day)] + [(x - 4.2 * len(v), y, v) for x, v in ((462, paid), (526, got), (590, left)) if v]
+            page += [(72, y + 10, w) for w in words[1:]]
+            y += 10 * len(words) + 2
+        out.append(page)
+    lines = "0.5 w " + "".join(f"{x} {H - 100} m {x} {H - 400} l S " for x in (34, 70, 282, 360, 400, 464, 528, 592)) + "".join(f"34 {H - y} m 592 {H - y} l S " for y in (100, 120, 400))
+    return pdf(out, lines)
+
+
+def test_page_with_no_lines_between_rows(ready):  # noqa: F811
+    doc = readers.read(hdfc(), "x.pdf")
+    st = template.fuller(doc, parse(doc))
+    assert (st.bank, st.kind, st.status, st.last4) == ("HDFC", "savings", "ok", "1234"), st.problem
+    assert [(r.date.day, r.amount) for r in st.rows] == [(1, -45000), (2, 3000000), (3, -22000), (5, -200000)]
+    assert "FRESH BASKET GROCERS" in st.rows[0].desc and st.rows[0].desc.endswith("600000000001-UPI") and st.rows[1].desc.endswith("SALARY JUNE")
+    assert "CITY CAFE" in st.rows[2].desc and "LUNCH" in st.rows[2].desc and st.rows[0].ref == "0000600000000001"
+    assert "4 transactions found, and they add up" in ready.get(upload(ready, "x.pdf", hdfc())).text
+    assert parse(readers.read(hdfc("30,000.00"), "x.pdf")).status == "mismatch"

@@ -31,15 +31,25 @@ if not url:
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", a.port)) == 0:
             raise SystemExit(f"Another program is using port {a.port}. Try --port {a.port + 10}.")
-    token = os.environ.get("FOURWALLS_TOKEN") or secrets.token_urlsafe(32)
+    token = os.environ.pop("FOURWALLS_TOKEN", "") or secrets.token_urlsafe(32)
     url = f"http://127.0.0.1:{a.port}/?t={token}"
     desktop.write_session(a.data, token)
     # The access log would record the private link, so it is off
-    server = uvicorn.Server(uvicorn.Config(create_app(a.data, token, a.port), host="127.0.0.1", port=a.port, access_log=False, log_level="warning", proxy_headers=False))
+    app, again = create_app(a.data, token, a.port), threading.Event()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=a.port, access_log=False, log_level="warning", proxy_headers=False))
+
+    def restart():
+        again.set()
+        server.should_exit = True
+        if not (a.serve or a.browser):
+            desktop.close_window()
+    app.state.restart = restart
     if a.serve or a.browser:
         if a.browser:
             threading.Timer(1, webbrowser.open, [url]).start()
         server.run()
+        if again.is_set():
+            desktop.start_again(a.data, a.port, token)
         raise SystemExit
     t = threading.Thread(target=server.run)
     t.start()
@@ -50,6 +60,8 @@ if not url:
     finally:
         server.should_exit = True
         t.join(10)
+    if again.is_set():
+        desktop.start_again(a.data, a.port, token, window=True)
 elif a.browser:
     webbrowser.open(url)
 else:

@@ -19,7 +19,7 @@ from starlette.formparsers import MultiPartParser
 
 from . import desktop, export, invest, ledger, messages, net, plan, readers, remind, reports, tax, template
 from .db import MIN_PASSPHRASE, Store, WrongPassphrase
-from .parse import ROLE_LABELS, is_investment, parse, parse_date, parse_deel, rupees, signature, to_paise
+from .parse import ROLE_LABELS, empty, is_investment, parse, parse_date, parse_deel, rupees, says_empty, signature, to_paise
 
 HERE = Path(__file__).parent
 log = logging.getLogger("fourwalls")
@@ -29,7 +29,7 @@ TYPES = {"savings": "Savings", "current": "Current", "card": "Credit card", "cas
 
 # What a paired device may open. A person's device gets only this list; every other page is refused.
 PERSON = {"GET": r"/|/import|/import/[0-9a-f]+(/map|/page/\d+)?|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+",
-          "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|map|save|discard)|/statements/\d+/undo|/cash|/cash/count|/cash/\d+/delete"}
+          "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|empty|map|save|discard)|/statements/\d+/undo|/cash|/cash/count|/cash/\d+/delete"}
 # Never from another device, not even an admin's
 MAC_ONLY = r"/((setup|unlock|restore|backup|settings|devices)(/.*)?|messages/(build|show|on|off|fetch|forget))"
 BUDGET = ledger.CATEGORIES[:ledger.CATEGORIES.index("Salary")]  # the ones money is spent on
@@ -46,6 +46,13 @@ def day(s):
 
 
 def month_name(m):
+    """The name of a month or of any other period in the menu."""
+    if m == "all":
+        return "All time"
+    if m.startswith("fy"):
+        return f"FY {m[2:]}-{(int(m[2:]) + 1) % 100:02}"
+    if "-" not in m:
+        return m
     return date.fromisoformat(m + "-01").strftime("%b %Y")
 
 
@@ -287,13 +294,13 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     def waiting(only):
         return {k: up for k, up in pending.items() if up["by"] == only}
 
-    def lists(only):
+    def lists(only, staff=True):
         """People and accounts for the filters, cut down to one person where needed."""
-        return dict(owners=[o for o in ledger.owners(store.c) if not only or o["id"] == only], accounts=[a for a in reports.accounts(store.c) if not only or a["owner"] == only])
+        return dict(owners=[o for o in ledger.owners(store.c, staff) if not only or o["id"] == only], accounts=[a for a in reports.accounts(store.c, staff) if not only or a["owner"] == only])
 
     def own(only, table, row):
         """Stops a person's device from acting on anything that is not theirs, without saying that it exists."""
-        sql = {"tx": "SELECT 1 FROM v WHERE id=? AND owner=?",
+        sql = {"tx": "SELECT 1 FROM every WHERE id=? AND owner=?",
                "statements": "SELECT 1 FROM statements s JOIN accounts a ON a.id=s.account_id JOIN entities e ON e.id=a.entity_id WHERE s.id=? AND COALESCE(e.merged_into,e.id)=?"}[table]
         if only and not store.c.execute(sql, (row, only)).fetchone():
             raise ValueError("That no longer exists.")
@@ -301,14 +308,22 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     def go(path, **q):
         return RedirectResponse(path + ("?" + urlencode(q) if q else ""), 303)
 
-    def months_with_data(only=None):
-        sql, args = reports.scope(only=only)
-        r = store.c.execute(f"SELECT min(date), max(date) FROM v WHERE 1{sql}", args).fetchone()
+    def months_with_data(only=None, owner=None, account=None):
+        sql, args = reports.scope(owner, account, only)
+        r = store.c.execute(f"SELECT min(date), max(date) FROM {reports.view(only, owner, account)} WHERE 1{sql}", args).fetchone()
         return reports._periods(r[0], r[1], "month") if r[0] else [date.today().isoformat()[:7]]
 
-    def pick_month(m, only=None):
-        months = months_with_data(only)
-        return (m if m and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", m) else months[-1]), months
+    def pick_period(m, months, default=None):
+        """(chosen period, its first and last day, what the menu offers)"""
+        m = m if re.fullmatch(r"all|(fy)?(19|20)\d\d|(19|20)\d\d-(0[1-9]|1[0-2])", m) else default or months[-1]
+        fy = lambda x: "fy" + reports.fy_start(date.fromisoformat(x + "-01"))[:4]
+        now, listed = fy(date.today().isoformat()[:7]), {*months, *([m] if "-" in m else [])}
+        newest = lambda found, also: sorted({*found, *([m] if also else [])} - {now}, reverse=True)
+        offer = dict(now=now, months=newest(listed, False), years=newest((x[:4] for x in listed), m.isdigit()), fys=newest(map(fy, listed), m.startswith("fy")))
+        return m, None if m == "custom" else reports.period_range(m), offer
+
+    def within(months, span):
+        return [x for x in months if span[0] <= x + "-01" <= span[1]]
 
     def number(x):
         return int(x) if x and str(x).isdigit() else None
@@ -365,12 +380,13 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         if request.state.only:
             return go("/spending")
         c = store.c
-        month, months = pick_month(m)
-        start, end = reports.month_range(month)
+        months = months_with_data()
+        month, (start, end), offer = pick_period(m, months)
         who, acc = number(owner), number(account)
-        at = months.index(month) if month in months else len(months) - 1
-        return page(request, "home.html", month=month, months=months, prev=months[at - 1] if at > 0 else None, next=months[at + 1] if at + 1 < len(months) else None,
-                    s=reports.summary(c, start, end, who, acc), groups=reports.overview(c, start, end), flow=reports.cashflow(c, months[-12:], who, acc),
+        # All time is shown year by year, a year month by month, and a single month beside the latest twelve
+        flow = sorted({"fy" + reports.fy_start(date.fromisoformat(x + "-01"))[:4] for x in months}) if month == "all" else months[-12:] if "-" in month else within(months, (start, end))
+        return page(request, "home.html", month=month, offer=offer,
+                    s=reports.summary(c, start, end, who, acc), groups=reports.overview(c, start, end), flow=reports.cashflow(c, flow, who, acc),
                     owners=ledger.owners(c), accounts=reports.accounts(c), who=who, acc=acc, missing=reports.missing(c), dues=reports.dues(c),
                     unconfirmed=c.execute("SELECT count(*) FROM v WHERE msg_id IS NOT NULL AND date BETWEEN ? AND ?", (start, end)).fetchone()[0],
                     unaccounted=sum(w["unaccounted"] for w in reports.wallets(c, start, end)), empty=not c.execute("SELECT 1 FROM tx").fetchone())
@@ -386,7 +402,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
 
     def look(up):
         """Works out what an upload is. Leaves it asking for a password or columns if needed."""
-        up.update(state="", st=None, deel=None, inv=None, message="")
+        up.update(state="", st=None, deel=None, inv=None, message="", mapped=False)
         doc = None
         for p in [up.get("password"), None, *([] if up["by"] else keys.files())]:  # saved passwords could open someone else's file
             try:
@@ -402,19 +418,24 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             up.update(state="password", message="That password did not open the file." if up.get("password") else "")
             return
         up["doc"] = doc
+        layouts = {r["signature"]: json.loads(r["roles"]) for r in store.c.execute("SELECT * FROM layouts")}
+        saved = {k: layouts.pop(k) for k in list(layouts) if k.startswith("pdf:")}
         up["deel"] = parse_deel(doc)
-        if up["deel"]:
+        if up.get("empty"):  # the user said so
+            up.update(state="ready", st=not up.get("kind") and template.nothing(doc, saved) or empty(doc, up.get("kind")))
+        elif up["deel"]:
             up["state"] = "deel"
         elif inv := invest.read(doc):
             up.update(state="invest", inv=inv) if not up["by"] else up.update(state="error", message="Investment files can be imported only on the Mac.")
+        elif not up.get("kind") and template.best(doc, saved, None):  # before the next check, which a bill that mentions a fund would fail
+            up.update(state="ready", st=template.best(doc, saved, template.fuller(doc, parse(doc, {**layouts, **up.get("roles", {})}))))
         elif is_investment(doc):
             up.update(state="error", message="This looks like an investment file in a layout Fourwalls does not know. It reads Zerodha holdings and tradebooks, and detailed mutual fund statements from CAMS or KFintech.")
         else:
-            layouts = {r["signature"]: json.loads(r["roles"]) for r in store.c.execute("SELECT * FROM layouts")}
-            saved = {k: layouts.pop(k) for k in list(layouts) if k.startswith("pdf:")}
-            up["st"] = parse(doc, {**layouts, **up.get("roles", {})}, up.get("kind"))
-            if not up.get("kind"):
-                up["st"] = template.best(doc, saved, up["st"])
+            up["st"] = template.fuller(doc, parse(doc, {**layouts, **up.get("roles", {})}, up.get("kind")))
+            if not up["st"]:
+                none = empty(doc, up.get("kind"))
+                up["st"] = none if says_empty(doc, none) else template.nothing(doc, saved)
             up["state"] = "ready" if up["st"] else "columns"
             if not up["st"] and not any(parse_date(c)[0] for g in doc.candidates for r in g for c in r):
                 up.update(state="error", message="No transactions with dates were found in this file.")
@@ -422,8 +443,8 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     @app.get("/import")
     async def imports(request: Request, saved: str = "", hidden: str = ""):
         only = request.state.only
-        done = store.c.execute("SELECT s.*, a.bank, a.type, a.last4, (SELECT count(*) FROM tx WHERE statement_id=s.id) + (SELECT count(*) FROM deel WHERE statement_id=s.id) AS n "
-                               "FROM statements s JOIN accounts a ON a.id=s.account_id JOIN entities e ON e.id=a.entity_id WHERE ? IN (0, COALESCE(e.merged_into,e.id)) ORDER BY s.id DESC", (only or 0,)).fetchall()
+        done = store.c.execute("SELECT s.*, a.bank, a.type, a.last4, o.name AS owner_name, o.staff, (SELECT count(*) FROM tx WHERE statement_id=s.id) + (SELECT count(*) FROM deel WHERE statement_id=s.id) AS n "
+                               "FROM statements s JOIN accounts a ON a.id=s.account_id JOIN entities e ON e.id=a.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) WHERE ? IN (0, o.id) ORDER BY s.id DESC", (only or 0,)).fetchall()
         mine = [] if only else [(r[0], json.loads(r[1])) for r in store.c.execute("SELECT signature, roles FROM layouts WHERE signature LIKE 'pdf:%' ORDER BY signature")]
         return page(request, "import.html", pending=waiting(only), done=done, saved=number(saved), hidden=number(hidden), templates=mine)
 
@@ -459,7 +480,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     @app.get("/import/{key}")
     async def review(request: Request, key: str):
         up, c = held(request, key), store.c
-        data = dict(key=key, up=up, owners=lists(up["by"])["owners"], roles=ROLE_LABELS)
+        data = dict(key=key, up=up, owners=lists(up["by"], up["state"] == "ready")["owners"], roles=ROLE_LABELS)
         if up["state"] == "columns":
             grid = max(up["doc"].candidates, key=lambda g: sum(any(parse_date(x)[0] for x in r) for r in g))
             first = next(i for i, r in enumerate(grid) if any(parse_date(x)[0] for x in r))
@@ -522,8 +543,17 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             t = {**up["st"].template, "kind": kind}
             up.update(st=template.read(up["doc"], t), mapped=True)
         else:
-            up["kind"] = kind
+            up.update(kind=kind, empty=bool(up["st"] and not up["st"].rows))
             look(up)
+        return go(f"/import/{key}")
+
+    @app.post("/import/{key}/empty")
+    async def has_nothing(request: Request, key: str):
+        up = held(request, key)
+        if not up.get("doc"):
+            raise ValueError("This file could not be opened.")
+        up["empty"] = True
+        look(up)
         return go(f"/import/{key}")
 
     def mappable(request, key):
@@ -583,7 +613,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                 raise ValueError("No transactions could be read from those columns. Check that the date and amount boxes cover every entry.")
         except ValueError as e:  # shown on the same page, so the boxes already drawn are not lost
             return map_page(request, key, up, {k[4:]: v for k, v in form.items() if k.startswith("box_") and v}, form.get("bank", ""), form.get("kind"), str(e), seen)
-        up.update(state="ready", st=st, deel=None, inv=None, message="", mapped=True)
+        up.update(state="ready", st=st, deel=None, inv=None, message="", mapped=True, empty=False)
         return go(f"/import/{key}")
 
     def owner_from(form, only):
@@ -596,8 +626,8 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             return number(form["owner"])
         kind, parent = form.get("new_kind", "person"), number(form.get("new_parent"))
         if kind == "business" and not parent and form.get("parent_name", "").strip():
-            parent = ledger.add_entity(c, form["parent_name"], "person")
-        return ledger.add_entity(c, form.get("new_name", ""), kind, parent)
+            parent = ledger.add_entity(c, form["parent_name"], "person", staff=bool(form.get("staff")))
+        return ledger.add_entity(c, form.get("new_name", ""), kind, parent, bool(form.get("staff")))
 
     @app.post("/import/{key}/save")
     async def save(request: Request, key: str):
@@ -623,6 +653,12 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             known = ledger.find_account(store.c, st.bank, st.last4, st.kind)
             if up["by"] and known and known["owner"] != up["by"]:
                 raise ValueError("This account is already saved under someone else, so it cannot be added from this device.")
+            if not st.rows:
+                if not (form.get("start") and form.get("end")):
+                    raise ValueError("Enter the dates this statement covers.")
+                st.start, st.end = date.fromisoformat(form["start"]), date.fromisoformat(form["end"])
+                if st.start > st.end:
+                    raise ValueError("The statement's first day is after its last day.")
             if form.get("due_date"):
                 st.due_date = date.fromisoformat(form["due_date"])
             new, hidden = ledger.save(store.c, st, owner_from(form, up["by"]), up["digest"])
@@ -651,8 +687,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     @app.get("/transactions")
     async def transactions(request: Request, m: str = "", owner: str = "", account: str = "", kind: str = "", category: str = "", q: str = ""):
         only = request.state.only
-        month, months = pick_month(m, only)
-        start, end = reports.month_range(month) if m != "all" else ("0000", "9999")
+        month, (start, end), offer = pick_period(m, months_with_data(only))
         sql, args = reports.scope(number(owner), number(account), only)
         for col, val in (("kind", kind), ("category", category)):
             if val:
@@ -661,14 +696,14 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         if q:
             sql += " AND (instr(upper(descr),upper(?)) OR instr(upper(payee||note),upper(?)))"
             args += [q, q]
-        rows = store.c.execute(f"SELECT * FROM v WHERE date BETWEEN ? AND ?{sql} ORDER BY date DESC, id DESC LIMIT 1000", [start, end, *args]).fetchall()
-        return page(request, "transactions.html", rows=rows, m="all" if m == "all" else month, months=months, **lists(only),
+        rows = store.c.execute(f"SELECT * FROM {reports.view(number(owner), number(account), only)} WHERE date BETWEEN ? AND ?{sql} ORDER BY date DESC, id DESC LIMIT 1000", [start, end, *args]).fetchall()
+        return page(request, "transactions.html", rows=rows, m=month, offer=offer, **lists(only),
                     f=dict(owner=number(owner), account=number(account), kind=kind, category=category, q=q))
 
     @app.get("/tx/{tid}")
     async def tx(request: Request, tid: int):
         own(request.state.only, "tx", tid)
-        t = store.c.execute("SELECT * FROM v WHERE id=?", (tid,)).fetchone()
+        t = store.c.execute("SELECT * FROM every WHERE id=?", (tid,)).fetchone()
         if not t:
             raise ValueError("That transaction no longer exists.")
         other = store.c.execute("SELECT * FROM v WHERE id=?", (t["pair"],)).fetchone() if t["pair"] else None
@@ -685,11 +720,15 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     # ---------- spending, business, charges ----------
 
     @app.get("/spending")
-    async def spending(request: Request, by: str = "day", start: str = "", end: str = "", owner: str = "", account: str = "", part: str = "all"):
+    async def spending(request: Request, by: str = "day", m: str = "", start: str = "", end: str = "", owner: str = "", account: str = "", part: str = "all"):
         by = by if by in ("day", "week", "month", "year") else "day"
         part = part if part in ("all", "personal", "business") else "all"
         only = request.state.only
-        months = months_with_data(only)
+        months = months_with_data(only, number(owner), number(account))
+        chosen, span, offer = pick_period(m, months, "custom")
+        if chosen != "custom":  # empty months before the first or after the last statement would spoil the daily average
+            has = within(months, span)
+            start, end = (reports.month_range(has[0])[0], reports.month_range(has[-1])[1]) if has else span if chosen != "all" else ("", "")
         first, last = reports.month_range(months[-1])
         if by in ("month", "year"):
             first = reports.month_range(months[-12:][0])[0]
@@ -698,15 +737,16 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             raise ValueError("The end date is before the start date.")
         over, cats = reports.spending(store.c, start, end, by, number(owner), number(account), part, only)
         label = {"day": lambda p: day(p)[:-5], "week": lambda p: "Week of " + day(p)[:-5], "month": month_name, "year": str}[by]
-        return page(request, "spending.html", over=[(label(p), v) for p, v in over], cats=cats, total=sum(v for _, v in cats), by=by, start=start, end=end, part=part, **lists(only),
+        return page(request, "spending.html", over=[(label(p), v) for p, v in over], cats=cats, total=sum(v for _, v in cats), m="" if chosen == "custom" else chosen, offer=offer, by=by, start=start, end=end, part=part, **lists(only),
                     who=number(owner), acc=number(account), days=(date.fromisoformat(end) - date.fromisoformat(start)).days + 1)
 
     @app.get("/business")
-    async def business(request: Request):
+    async def business(request: Request, m: str = ""):
         c = store.c
+        m, span, offer = pick_period(m, months_with_data(), "all")
         waiting = c.execute("SELECT * FROM v WHERE biz_pct>0 AND biz_ok=0 AND msg_id IS NULL AND kind IN('expense','charge','refund') ORDER BY date DESC").fetchall()
-        done = c.execute(f"SELECT category, -SUM({reports.BIZ}) AS total, count(*) AS n FROM v WHERE biz_pct>0 AND biz_ok=1 AND msg_id IS NULL AND kind IN('expense','charge','refund') GROUP BY 1 ORDER BY 2 DESC").fetchall()
-        return page(request, "business.html", waiting=waiting, done=done, rules=c.execute("SELECT * FROM rules ORDER BY pattern").fetchall())
+        done = c.execute(f"SELECT category, -SUM({reports.BIZ}) AS total, count(*) AS n FROM v WHERE biz_pct>0 AND biz_ok=1 AND msg_id IS NULL AND kind IN('expense','charge','refund') AND date BETWEEN ? AND ? GROUP BY 1 ORDER BY 2 DESC", span).fetchall()
+        return page(request, "business.html", m=m, offer=offer, waiting=waiting, done=done, rules=c.execute("SELECT * FROM rules ORDER BY pattern").fetchall())
 
     @app.post("/business")
     async def confirm(request: Request):
@@ -727,26 +767,25 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         return go("/business")
 
     @app.get("/charges")
-    async def charges(request: Request, y: str = ""):
-        now = date.today()
-        fy = int(y) if re.fullmatch(r"20\d\d", y) else now.year - (now.month < 4)
-        span = f"{fy}-04-01", f"{fy + 1}-03-31"
+    async def charges(request: Request, m: str = ""):
+        m, span, offer = pick_period(m, months_with_data(), "fy" + reports.fy_start(date.today())[:4])
         rows = reports.charges(store.c, *span)
-        return page(request, "charges.html", rows=rows, total=sum(r["total"] for r in rows), forex=reports.forex(store.c, *span), money_in=[r for r in reports.remittances(store.c) if span[0] <= r["date"] <= span[1]], fy=fy)
+        return page(request, "charges.html", rows=rows, total=sum(r["total"] for r in rows), forex=reports.forex(store.c, *span), money_in=[r for r in reports.remittances(store.c) if span[0] <= r["date"] <= span[1]], m=m, offer=offer)
 
     # ---------- cash ----------
 
     @app.get("/cash")
     async def cash(request: Request, m: str = ""):
         only = request.state.only
-        month, months = pick_month(m, only)
-        span, c = reports.month_range(month), store.c
+        months, c = months_with_data(only), store.c
+        month, span, offer = pick_period(m, months)
+        shown = months[-6:] if "-" in month else within(months, span)[-12:]
         sql, args = reports.scope(only=only)
         rows = c.execute(f"SELECT * FROM v WHERE acct_type='cash' AND date BETWEEN ? AND ?{sql} ORDER BY date DESC, id DESC", [*span, *args]).fetchall()
         allowed, blocked = reports.cash_tax(c, *span)
         mine = lambda found: [a for a in found if not only or a["owner"] == only]
-        return page(request, "cash.html", month=month, months=months, wallets=mine(reports.wallets(c, *span)), atm=mine(reports.atm_table(c, months[-6:])), atm_months=months[-6:], rows=rows,
-                    owners=lists(only)["owners"], allowed=allowed, blocked={b["id"] for b in blocked}, today=date.today().isoformat(), cash_in=["Opening cash", "Gift", "Business income", "Other income"])
+        return page(request, "cash.html", month=month, offer=offer, wallets=mine(reports.wallets(c, *span)), atm=mine(reports.atm_table(c, shown)), atm_months=shown, rows=rows,
+                    owners=lists(only, False)["owners"], allowed=allowed, blocked={b["id"] for b in blocked}, today=date.today().isoformat(), cash_in=["Opening cash", "Gift", "Business income", "Other income"])
 
     @app.post("/cash")
     async def add(request: Request):
@@ -799,20 +838,25 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     @app.get("/people")
     async def people(request: Request):
         c = store.c
-        everyone, acc = ledger.owners(c), reports.accounts(c)
+        everyone, acc = ledger.owners(c, True), reports.accounts(c, True)
         merged = c.execute("SELECT a.id, a.name, b.name AS into_name FROM entities a JOIN entities b ON b.id=a.merged_into").fetchall()
-        alike = [(a, b) for i, a in enumerate(everyone) for b in everyone[i + 1:] if a["kind"] == b["kind"] and ledger.similar(a["name"], b["name"])]
+        alike = [(a, b) for i, a in enumerate(everyone) for b in everyone[i + 1:] if (a["kind"], a["staff"]) == (b["kind"], b["staff"]) and ledger.similar(a["name"], b["name"])]
         return page(request, "people.html", owners=everyone, accounts=acc, merged=merged, alike=alike)
 
     @app.post("/people")
     async def add_person(request: Request):
-        ledger.add_entity(store.c, (f := await request.form()).get("name", ""), f.get("kind", ""), number(f.get("parent")))
+        ledger.add_entity(store.c, (f := await request.form()).get("name", ""), f.get("kind", ""), number(f.get("parent")), bool(f.get("staff")))
         store.c.commit()
         return go("/people")
 
     @app.post("/people/merge")
     async def merge(a: int = Form(), b: int = Form()):
         ledger.merge(store.c, a, b)
+        return go("/people")
+
+    @app.post("/people/{eid}/staff")
+    async def staff(eid: int, on: str = Form("")):
+        ledger.set_staff(store.c, eid, bool(on))
         return go("/people")
 
     @app.post("/people/{eid}/unmerge")
@@ -848,9 +892,9 @@ def create_app(folder, token=None, port=8484, lan_port=None):
 
     @app.get("/settings")
     async def settings(request: Request, note: str = ""):
-        notes = {"saved": "Saved.", "passphrase": "Passphrase changed. Make a new backup now, because older ones still open only with the old passphrase.", "mac": "Test notification sent. If nothing appeared, allow notifications for Script Editor in System Settings.", "email": "Test email sent. Check your inbox."}
+        notes = {"saved": "Saved.", "restarted": "Fourwalls has restarted.", "passphrase": "Passphrase changed. Make a new backup now, because older ones still open only with the old passphrase.", "mac": "Test notification sent. If nothing appeared, allow notifications for Script Editor in System Settings.", "email": "Test email sent. Check your inbox."}
         return page(request, "settings.html", least=MIN_PASSPHRASE, note=notes.get(note), mail=mail_settings(), has_password=bool(keys.get("email password")), error=store.get("email_error"),
-                    by_mac=store.get("remind_mac", "1") == "1", tax=store.get("remind_tax", "1") == "1", login=desktop.at_login(), remembered=bool(keys.get("passphrase")))
+                    by_mac=store.get("remind_mac", "1") == "1", tax=store.get("remind_tax", "1") == "1", login=desktop.at_login(), waiting=len(pending), remembered=bool(keys.get("passphrase")))
 
     @app.post("/settings/reminders")
     async def save_reminders(remind_mac: str = Form(""), remind_tax: str = Form("")):
@@ -894,6 +938,13 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     async def login(on: str = Form("")):
         desktop.set_login(bool(on), folder, port)
         return go("/settings", note="saved")
+
+    @app.post("/settings/restart")
+    async def restart(request: Request):
+        if not (again := getattr(app.state, "restart", None)):
+            raise ValueError("Fourwalls cannot restart itself here. Close it and open it again.")
+        asyncio.get_running_loop().call_later(0.5, again)  # after this page has been sent
+        return page(request, "restart.html")
 
     # ---------- investments and net worth ----------
 

@@ -5,18 +5,27 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 DATE_RE = re.compile(
-    r"^\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-] ?\d{2,4}|\d{1,2}[ /.-]?[A-Za-z]{3,9},?[ /.-]{0,2}\d{2,4}|[A-Za-z]{3,9} \d{1,2}, \d{4})"
+    r"^\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[/.-]\d{1,2}[/.-] ?\d{2,4}|\d{1,2}[ /.-]?[A-Za-z]{3,9},?[ /.-]{0,2}\d{2,4}|[A-Za-z]{3,9} \d{1,2}, \d{4})(?![.,]\d)"
     r"(?:[T |,]+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AP]M)?)?\b[|\s]*", re.I)
 TIME_RE = re.compile(r"\d{1,2}:\d{2}(:\d{2})?(\s?[AP]M)?", re.I)
+DAY_MONTH = re.compile(r"^\s*(\d{1,2})[ /.-]?([A-Za-z]{3,9})\b[|\s]*")
 MONTHS = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 CURRENCIES = "USD EUR GBP SGD AED THB JPY AUD CAD CHF HKD MYR IDR VND LKR NPR SAR QAR OMR KWD BHD NZD CNY KRW ZAR SEK NOK DKK TRY".split()
 FX_RE = re.compile(rf"\b({'|'.join(CURRENCIES)})\s*([\d,]+(?:\.\d+)?)|([\d,]+\.\d+)\s*({'|'.join(CURRENCIES)})\b")
 
 
-def parse_date(text):
-    """(date, remaining text). Indian statements are always day first."""
+def parse_date(text, until=None):
+    """(date, remaining text). Indian statements are always day first. "05 Apr" gets the latest year that is not after `until`, if that is given."""
     m = DATE_RE.match(str(text or ""))
     if not m:
+        m = until and DAY_MONTH.match(str(text or ""))
+        month = m and MONTHS.get(m[2][:3].lower())
+        for year in (until.year, until.year - 1) if month else ():
+            try:
+                if (day := date(year, month, int(m[1]))) <= until:
+                    return day, text[m.end():]
+            except ValueError:
+                pass
         return None, None
     raw = m[1].replace(",", "")
     try:
@@ -39,8 +48,8 @@ def to_paise(text):
     if not s:
         return None, None
     hint = None
-    if m := re.search(r"\(?\b(cr|dr)\b\.?\)?\s*$", s, re.I) or re.search(r"(?<=\d)(cr|dr)$", s, re.I):
-        hint, s = m[1].upper(), s[:m.start()].strip()
+    if m := re.search(r"\(?\b(cr|dr)\b\.?\)?\s*$", s, re.I) or re.search(r"(?<=\d)(cr|dr)$", s, re.I) or re.search(r"(?<=\d)\s?([CD])$", s):
+        hint, s = m[1].upper()[0] + "R", s[:m.start()].strip()
     if s.startswith("+"):
         hint, s = hint or "CR", s[1:]
     s = re.sub(r"₹|Rs\.?|INR|,|\s", "", s, flags=re.I)
@@ -85,7 +94,7 @@ def _role(cell):
         return "value"
     if k in ("date", "txndate", "transactiondate", "trandate", "transdate", "postingdate", "postdate", "dateandtime", "datetime"):
         return "date"
-    if "narration" in k or "description" in k or "particular" in k or "remark" in k or "detail" in k or k in ("merchant", "transaction", "transactions"):
+    if "narration" in k or "description" in k or "particular" in k or "remark" in k or "detail" in k or k in ("merchant", "merchantname", "transaction", "transactions"):
         return "desc"
     if "ref" in k or "chq" in k or "cheque" in k:
         return "ref"
@@ -140,7 +149,10 @@ class Statement:
     template: dict | None = None  # the user's own template, if one was used
 
 
-def _rows(grid, layouts, card):
+PAID = re.compile(r"\brepayments?\b|\bpayment received\b|\brefunds?\b", re.I)
+
+
+def _rows(grid, layouts, card, until=None):
     rows, roles, last = [], None, None
     for r in grid:
         r = [str(c or "") for c in r]
@@ -151,7 +163,7 @@ def _rows(grid, layouts, card):
         if not roles:
             continue
         get = lambda k: r[roles[k]].strip() if k in roles and roles[k] < len(r) else ""
-        day, extra = parse_date(get("date"))
+        day, extra = parse_date(get("date"), until)
         if not day:
             others = [c for i, c in enumerate(r) if i != roles["desc"] and c.strip() and not (i == roles["date"] and TIME_RE.fullmatch(c.strip()))]
             more = get("desc")
@@ -187,6 +199,10 @@ def _rows(grid, layouts, card):
                 row.amount = abs(amt) * (1 if hint == "CR" else -1)
         rows.append(row)
         last = row
+    if card and not any(r.hint == "CR" for r in rows):  # this bill has no Cr mark, so only the words tell a payment from a purchase
+        for r in rows:
+            if PAID.search(r.desc):
+                r.amount = abs(r.amount)
     if len(rows) > 1 and rows[0].date > rows[-1].date:
         rows.reverse()
     return rows
@@ -196,10 +212,12 @@ def signature(cells):
     return "|".join(re.sub(r"\W", "", str(c).lower()) for c in cells)
 
 
+SERIAL = re.compile(r"^\s*\d{1,4}\s+(?=\d)")  # a row number before the date
 NUM = r"(-?(?:₹|Rs\.?)?\s?[\d,]+(?:\.\d{1,2})?)"
+NOT_DATE = r"(?![\d,]*[/-]\d)"  # a heading "Closing Balance" can be followed by the first row's date
 ANYDATE = r"(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}[ /.-]?[A-Za-z]{3,9},?[ /.-]?\d{2,4}|[A-Za-z]{3,9} \d{1,2}, \d{4})"
 BANKS = [("Scapia", r"scapia"), ("OneCard", r"one\s?card|bobcard one"), ("HDFC", r"\bhdfc\b"), ("Kotak", r"kotak|\bKKBK0"), ("ICICI", r"icici"),
-         ("SBI", r"\bsbi\b|state bank of india"), ("Axis", r"axis bank"), ("Bank of Baroda", r"bank of baroda|bobcard")]
+         ("SBI", r"\bsbi\b|\bsbi\s?card|state bank of india"), ("Axis", r"axis bank"), ("Bank of Baroda", r"bank of baroda|bobcard")]
 
 
 def _find(pattern, text):
@@ -207,11 +225,18 @@ def _find(pattern, text):
     return m[1].strip() if m else None
 
 
+TOTAL = rf"total\s*(?:amount|payment)?\s*(?:dues?|outstanding)\s*[:,-]*\s*{NUM}"
+
+
+def _totals(text):
+    return [v for m in re.finditer(TOTAL, text, re.I) if (v := to_paise(m[1])[0]) is not None]
+
+
 def _facts(st, doc, kind=None):
     lines = [l.strip() for l in doc.text.splitlines()]
     head = []
     for line in lines[:60]:
-        if parse_date(line)[0] and not re.match(rf"{ANYDATE}\s*(?:to|-|–)\s*{ANYDATE}", line, re.I):
+        if parse_date(SERIAL.sub("", line))[0] and not re.match(rf"{ANYDATE}\s*(?:to|-|–)\s*{ANYDATE}", line, re.I):
             break
         head.append(line)
     top = "\n".join(head)
@@ -224,7 +249,7 @@ def _facts(st, doc, kind=None):
     about = top + " " + name
     if kind in ("savings", "current"):
         st.kind = kind
-    elif kind == "card" or not kind and (re.search(r"minimum amount due|payment due date|credit\s?card statement", about, re.I)
+    elif kind == "card" or not kind and (re.search(r"(?:minimum|total) amount due|payment due date|credit\s?card statement", about, re.I)
                                          or re.search(r"credit\s?card", about, re.I) and not re.search(r"\bIFSC|\bMICR|account statement|statement of account|savings account|current account", about, re.I)):
         st.kind = "card"
     elif re.search(r"\bcurrent\b", about, re.I):
@@ -236,16 +261,17 @@ def _facts(st, doc, kind=None):
     st.holder = (holder or "").strip(" :-")
     number = _find(r"(?:account|card)\s*(?:no|number|#)\.?\s*[:,-]*\s*((?:(?:visa|rupay|mastercard)\s*)?[_\dXx*]+(?:[ -][\dXx*]{2,})*)", top)
     st.last4 = (re.findall(r"\d+$", number or "") or [""])[0][-4:]
-    st.opening = to_paise(_find(rf"(?:opening balance|previous balance|balance as on [^:]{{4,14}}|previous statement dues?)\s*(?:\(.*?\))?\s*[:,-]*\s*{NUM}", t))[0]
-    st.closing = to_paise(_find(rf"closing balance\s*[:,-]*\s*{NUM}", t))[0]
+    st.opening = to_paise(_find(rf"(?:opening balance|previous balance|balance as on [^:]{{4,14}}|previous statement dues?)\s*(?:\(.*?\))?\s*[:,-]*\s*{NUM}{NOT_DATE}", t))[0]
+    st.closing = to_paise(_find(rf"closing balance\s*[:,-]*\s*{NUM}{NOT_DATE}", t))[0]
     m = re.search(rf"{ANYDATE}\s*(?:to|-|–)\s*(?:to\s*)?:?\s*{ANYDATE}", re.sub(r"\bto\s*:\s*", "to ", top, flags=re.I), re.I)
     if m:
         st.start, st.end = parse_date(m[1])[0], parse_date(m[2])[0]
     if st.kind == "card":
-        st.total_due = to_paise(_find(rf"total\s*(?:amount|payment)?\s*(?:dues?|outstanding)\s*[:,-]*\s*{NUM}", t))[0]
+        st.total_due = to_paise(_find(TOTAL, t))[0]
         st.min_due = to_paise(_find(rf"min(?:imum)?\s*(?:amount|payment)?\s*due\s*[:,-]*\s*{NUM}", t))[0]
-        st.due_date = parse_date(_find(rf"(?:payment\s*)?due\s*date\s*[:,-]*\s*{ANYDATE}", t))[0]
-        st.end = parse_date(_find(rf"(?:statement|bill)\s*date\s*[:,-]*\s*{ANYDATE}", t))[0] or st.end
+        st.due_date = parse_date(_find(rf"due\s*date[\s\S]{{0,40}}?(?<!\d){ANYDATE}", t))[0]
+        # The period in the heading comes first: a later page can hold a worked example with its own dates
+        st.end = st.end or parse_date(_find(rf"(?:statement|bill)\s*date[\s\S]{{0,40}}?(?<!\d){ANYDATE}", t))[0]
 
 
 def check(st):
@@ -306,9 +332,12 @@ def read_grid(doc, grid, layouts, kind=None, known=None):
     _facts(st, doc, kind)
     for k, v in (known or {}).items():
         setattr(st, k, v)
-    st.rows = _rows(grid, layouts, st.kind == "card")
+    st.rows = _rows(grid, layouts, st.kind == "card", st.end)
     if not st.rows:
         return None
+    if st.kind == "card" and "total_due" not in (known or {}) and st.opening is not None:  # a bill can print "total due" beside other figures too
+        got = st.opening - sum(r.amount for r in st.rows)
+        st.total_due = next((v for v in _totals(doc.text) if abs(got - v) < 100), st.total_due)
     one_column = any(r.hint is None and r.amount > 0 for r in st.rows) and st.kind != "card"
     if one_column and any(r.balance is not None for r in st.rows):
         _signs(st)
@@ -316,6 +345,25 @@ def read_grid(doc, grid, layouts, kind=None, known=None):
     st.start = st.start or min(r.date for r in st.rows)
     st.end = st.end or max(r.date for r in st.rows)
     return st
+
+
+NOTHING = re.compile(r"\bno (?:\w+ ){0,2}transactions?(?: (?:\w+ ){0,3}(?:found|available|during|for|in|this|made|done)\b|\W*$)|\bnil transactions?\b", re.I | re.M)
+
+
+def empty(doc, kind=None, known=None):
+    """A statement without transactions."""
+    st = Statement(doc.name, ocr=doc.ocr)
+    _facts(st, doc, kind)
+    for k, v in (known or {}).items():
+        setattr(st, k, v)
+    return check(st)
+
+
+def says_empty(doc, st):
+    """Whether a file with no readable transactions really has none: it says so, or its table is there and its totals did not move."""
+    if any((m := parse_date(SERIAL.sub("", l), date.max))[0] and re.search(r"\d\.\d{2}\b", m[1]) for l in doc.text.splitlines()):
+        return False  # something that looks like a transaction was not understood
+    return st.status != "mismatch" and bool(NOTHING.search(doc.text) or st.status == "ok" and any(header_roles(r) for g in doc.candidates[:-1] or doc.candidates for r in g))
 
 
 def parse(doc, layouts=None, kind=None):

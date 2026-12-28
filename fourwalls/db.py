@@ -8,7 +8,7 @@ from pathlib import Path
 
 import sqlcipher3
 
-VERSION = 6
+VERSION = 7
 MIN_PASSPHRASE = 10
 SCHEMA = """
 CREATE TABLE entities(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN('person','business','huf')),
@@ -67,7 +67,15 @@ CREATE TABLE tax_items(id INTEGER PRIMARY KEY, entity_id INTEGER NOT NULL REFERE
 """, 6: """
 CREATE TABLE budgets(id INTEGER PRIMARY KEY, entity_id INTEGER NOT NULL DEFAULT 0, category TEXT NOT NULL, amount INTEGER NOT NULL, UNIQUE(entity_id, category));
 CREATE TABLE goals(id INTEGER PRIMARY KEY, name TEXT NOT NULL, target INTEGER NOT NULL, saved INTEGER NOT NULL, by_date TEXT NOT NULL);
-"""}
+""", 7: """
+ALTER TABLE entities ADD COLUMN staff INTEGER NOT NULL DEFAULT 0;
+DROP VIEW v;
+CREATE VIEW every AS SELECT t.*, a.bank, a.type AS acct_type, a.last4, COALESCE(e.merged_into, e.id) AS owner,
+  COALESCE(o.parent, o.id) AS root, o.name AS owner_name, o.kind AS owner_kind, o.staff
+  FROM tx t JOIN accounts a ON a.id=t.account_id JOIN entities e ON e.id=a.entity_id
+  JOIN entities o ON o.id=COALESCE(e.merged_into, e.id) WHERE t.dup_of IS NULL;
+CREATE VIEW v AS SELECT * FROM every WHERE staff=0;
+"""}  # `v` leaves out employees, so nothing adds them up by accident; `every` is only for showing one person or one transaction
 
 
 def upgrade(c):

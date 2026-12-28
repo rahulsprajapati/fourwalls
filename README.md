@@ -20,6 +20,8 @@ To get an app you can double-click, run this once. It makes `Fourwalls.app` in t
 uv run python -m fourwalls --make-app
 ```
 
+After updating the code, choose "Restart now" in Settings. It also restarts the copy that runs in the background.
+
 Use `--browser` to open in your browser instead, or `--serve` to run with no window.
 
 ## Investments and net worth

@@ -383,3 +383,32 @@ def test_network_signature(monkeypatch):
     assert look() == {"id": sign, "ip": "192.168.1.5"}
     assert look(ip="8.8.8.8") is None and look(service="") is None
     assert look(signature="IPv4.Router=192.168.1.1") is None and look(signature="VPN.RemoteAddress=x") is None
+
+
+def test_restart_keeps_the_private_link(tmp_path):
+    """Runs the real program: the same process comes back, with the same link, and does not log anyone out."""
+    import subprocess, sys, time, urllib.request
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    p = subprocess.Popen([sys.executable, "-m", "fourwalls", "--data", str(tmp_path / "d"), "--port", str(port), "--serve"], cwd=desktop.ROOT)
+
+    def wait(since=0):
+        for _ in range(150):
+            if (url := desktop.running(tmp_path / "d", port)) and (tmp_path / "d/session").stat().st_mtime_ns > since:
+                return url
+            time.sleep(0.1)
+        raise AssertionError("Fourwalls did not start")
+    try:
+        before = wait()
+        started = (tmp_path / "d/session").stat().st_mtime_ns
+        base = f"http://127.0.0.1:{port}"
+        web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        web.open(before)
+        web.open(urllib.request.Request(base + "/setup", b"passphrase=correct+horse+battery&again=correct+horse+battery", {"Origin": base}))
+        assert b"Restarting" in web.open(urllib.request.Request(base + "/settings/restart", b"", {"Origin": base})).read()
+        assert wait(started) == before and p.poll() is None
+        assert web.open(base + "/").url == base + "/unlock"  # the cookie still works; without the Keychain it asks for the passphrase
+    finally:
+        p.terminate()
+        p.wait(10)

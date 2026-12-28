@@ -1,5 +1,6 @@
 document.querySelectorAll('form[data-auto]').forEach(f => {
   f.querySelectorAll('select').forEach(s => s.addEventListener('change', () => f.requestSubmit()));
+  f.querySelectorAll('input[type=date]').forEach(d => d.addEventListener('input', () => { if (f.elements.m) f.elements.m.value = ''; }));
 });
 document.querySelectorAll('form[data-confirm]').forEach(f => f.addEventListener('submit', e => { if (!confirm(f.dataset.confirm)) e.preventDefault(); }));
 document.querySelectorAll('[data-fill]').forEach(b => b.addEventListener('click', () => { b.form.folder.value = b.dataset.fill; }));
@@ -62,3 +63,8 @@ document.querySelectorAll('form[data-map]').forEach(form => {
   form.querySelectorAll('[data-clear]').forEach(b => b.addEventListener('click', () => save(b.dataset.clear, null)));
   draw();
 });
+if (document.querySelector('[data-restart]')) {
+  // A picture is the only thing the page may load to see whether Fourwalls is back
+  const ask = () => { const i = new Image(); i.onload = () => location.replace('/settings?note=restarted'); i.onerror = () => setTimeout(ask, 500); i.src = '/static/logo.svg?' + Date.now(); };
+  setTimeout(ask, 2500);
+}

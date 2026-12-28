@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,17 @@ def test_kotak_pdf_with_double_printed_text():
     assert (st.start.isoformat(), st.end.isoformat(), st.opening, st.closing) == ("2026-11-01", "2026-11-30", 4732000, 13441488)
     assert [r.amount for r in st.rows] == [9540000, -500000, -429900, 129950, -30562]
     assert st.rows[2].desc == "UPI/Style Street Clothing/631800776655/Paid via example app"
+
+
+def test_payments_do_not_name_the_bank_or_type():
+    st = parse(readers.read(b"Kotak Bank\nNo,Date,Details,Amount,Dr/Cr\n1,01/11/2026,ICICI CREDIT CARD STATEMENT TOTAL AMOUNT DUE,20.00,DR\n", "x.csv"))
+    assert (st.bank, st.kind) == ("Kotak", "savings")
+
+
+def test_date_without_a_year():
+    end = date(2027, 1, 14)
+    assert [parse_date(x, end)[0] for x in ("20 Dec", "05 Jan", "14Jan", "15 Jan", "31 Feb", "10 Rent")] == [date(2026, 12, 20), date(2027, 1, 5), end, date(2026, 1, 15), None, None]
+    assert parse_date("20 Dec")[0] is None and parse_date("05 Jan 99.50", end) == (date(2027, 1, 5), "99.50")
 
 
 def test_debit_credit_heading():
