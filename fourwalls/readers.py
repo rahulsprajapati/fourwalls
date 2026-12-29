@@ -159,6 +159,18 @@ def _once():
     return keep
 
 
+def _rupees(words):
+    """Joins "+", "₹" and "1,250.00" printed apart into one amount, so its sign is not read as part of the column before."""
+    out = []
+    for w in words:
+        p = out[-1] if out else None
+        if p and p["text"] in ("₹", "+₹", "+") and abs(p["top"] - w["top"]) < 4 and 0 <= w["x0"] - p["x1"] < 10 and (w["text"].startswith("₹") if p["text"] == "+" else re.match(r"[\d,]+\.\d{2}", w["text"])):
+            out[-1] = {**w, "text": p["text"] + w["text"], "x0": p["x0"], "top": min(p["top"], w["top"]), "bottom": max(p["bottom"], w["bottom"])}
+        else:
+            out.append(w)
+    return out
+
+
 def _pdf(data, name, password):
     try:
         pdf = pdfplumber.open(io.BytesIO(data), password=password or "")
@@ -169,8 +181,11 @@ def _pdf(data, name, password):
     with pdf:
         pages, sizes, tables, ruled, ocr = [], [], [], [], False
         for page in pdf.pages:
+            for c in page.chars:
+                if "rupee" in c["fontname"].lower() and re.match(r"[A-Za-z`]", c["text"]):  # these fonts draw the rupee sign in place of a letter
+                    c["text"] = "₹"
             clean = page.filter(_once())
-            words = clean.extract_words(keep_blank_chars=False, x_tolerance=1.5)
+            words = _rupees(clean.extract_words(keep_blank_chars=False, x_tolerance=1.5))
             if len(words) < 5 and page.images:
                 buf = io.BytesIO()
                 page.to_image(resolution=200).original.save(buf, "PNG")

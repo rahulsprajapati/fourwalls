@@ -158,7 +158,7 @@ PAID = re.compile(r"\brepayments?\b|\bpayment received\b|\brefunds?\b", re.I)
 
 
 def _rows(grid, layouts, card, until=None):
-    rows, roles, last = [], None, None
+    rows, roles, last, above = [], None, None, None
     for r in grid:
         r = [str(c or "") for c in r]
         found = header_roles(r) or layouts.get(signature(r))
@@ -175,14 +175,18 @@ def _rows(grid, layouts, card, until=None):
             others = [c for i, c in enumerate(r) if i != roles["desc"] and c.strip() and not (i == roles["date"] and TIME_RE.fullmatch(c.strip()))]
             more = get("desc")
             if last and more and not others and re.search(r"\w", more) and not re.search(r"\bpage \d|\btotal\b|closing bal|statement", more, re.I):
+                above = last, last.desc, more
                 last.desc += " " + more
             else:
-                last = None
+                last = above = None
             continue
         bal, bh = to_paise(get("balance"))
         if bal is not None and bh == "DR":
             bal = -abs(bal)
         row = Row(day, " ".join(f"{extra or ''} {get('desc')}".split()), get("ref") if re.search(r"[1-9A-Za-z]", get("ref")) else "", balance=bal)
+        if above and above[0] is last and not re.search(r"[A-Za-z]", row.desc):  # text centred on its date starts on the line above it
+            last.desc, row.desc = above[1], f"{above[2]} {row.desc}".strip()
+        above = None
         if "debit" in roles or "credit" in roles:
             out, into = to_paise(get("debit"))[0] or 0, to_paise(get("credit"))[0] or 0
             if not out and not into:
@@ -245,7 +249,7 @@ def _summary(text):
     lines = text.splitlines()
     for i, l in enumerate(lines):
         near = lines[max(0, i - 3):i + 7]
-        if re.search("previous balance", l, re.I) and re.search("total outstanding", " ".join(near), re.I):
+        if re.search("previous (?:balance|statement dues)", l, re.I) and re.search("total (?:outstanding|amount due)", " ".join(near), re.I):
             for x in near:
                 v = [(-1 if cr else 1) * to_paise(n)[0] for n, cr in re.findall(r"(\d[\d,]*\.\d{2})(\s*CR\b)?", x, re.I)]
                 if len(v) == 5 and abs(v[0] - v[1] + v[2] + v[3] - v[4]) < 100:  # the total can be rounded to whole rupees
@@ -290,7 +294,7 @@ def _facts(st, doc, kind=None):
         st.total_due = to_paise(_find(TOTAL, t))[0]
         if found := _summary(t):
             st.opening, st.total_due = found
-        st.min_due = to_paise(_find(rf"min(?:imum)?\s*(?:amount|payment)?\s*due\s*[:,-]*\s*{NUM}", t))[0]
+        st.min_due = to_paise(_find(rf"min(?:imum)?\s*(?:amount|payment)?\s*due\s*[:,-]*\s*{NUM}", t) or _find(rf"minimum due\s+due date[\s\S]{{0,40}}?{NUM}\s+{ANYDATE}", t))[0]
         st.due_date = parse_date(_find(rf"due\s*date[\s\S]{{0,40}}?(?<!\d){ANYDATE}", t))[0]
         # The period in the heading comes first: a later page can hold a worked example with its own dates
         st.end = st.end or parse_date(_find(rf"(?:statement|bill)\s*date[\s\S]{{0,40}}?(?<!\d){ANYDATE}", t))[0]

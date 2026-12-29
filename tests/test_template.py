@@ -13,13 +13,13 @@ W, H = 595, 842
 
 
 def pdf(pages, lines=""):
-    """A tiny PDF from [(x, y from the top, text), ...] per page."""
-    out = [b"<</Type/Catalog/Pages 2 0 R>>", b"", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    """A tiny PDF from [(x, y from the top, text), ...] per page. A "C" on its own is drawn as a rupee sign."""
+    out = [b"<</Type/Catalog/Pages 2 0 R>>", b"", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", b"<</Type/Font/Subtype/Type1/BaseFont/ITFRupee/FontDescriptor<</Type/FontDescriptor/FontName/ITFRupee/Flags 32/FontBBox[0 -200 1000 900]>>>>"]
     kids = []
     for items in pages:
-        body = (lines + "".join(f"BT /F 8 Tf {x} {H - y} Td ({t}) Tj ET\n" for x, y, t in items)).encode()
+        body = (lines + "".join(f"BT /{'R' if t == 'C' else 'F'} 8 Tf {x} {H - y} Td ({t}) Tj ET\n" for x, y, t in items)).encode()
         out += [b"<</Length %d>>stream\n%s\nendstream" % (len(body), body),
-                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]/Resources<</Font<</F 3 0 R>>>>/Contents %d 0 R>>" % (W, H, len(out) + 1)]
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %d %d]/Resources<</Font<</F 3 0 R/R 4 0 R>>>>/Contents %d 0 R>>" % (W, H, len(out) + 1)]
         kids.append(b"%d 0 R" % len(out))
     out[1] = b"<</Type/Pages/Kids[%s]/Count %d>>" % (b" ".join(kids), len(kids))
     data, at = b"%PDF-1.4\n", []
@@ -174,6 +174,26 @@ def test_sbi_fee_with_an_undated_tax_row(ready):  # noqa: F811
     assert parse(readers.read(fee_bill("900.00"), "x.pdf")).status != "ok"
     ready.post(upload(ready, "x.pdf", fee_bill()) + "/save", data={"bank": "SBI", "kind": "card", "last4": "1", "owner": "new", "new_name": "Rohan", "new_kind": "person"})
     assert {r["category"]: r["total"] for r in reports.charges(ready.app_store.c, "2026-04-01", "2027-03-31")} == {"Card fee": 9985, "GST on charges": 1797}
+
+
+@pytest.mark.parametrize("total,status", [("4,000.00", "ok"), ("4,500.00", "unchecked")])
+def test_hdfc_bill_with_rupee_signs_drawn_as_a_letter(total, status):
+    def row(y, desc, amount, points="+ 12", plus=()):
+        return [(25, y, "0%d/04/2026| 14:05" % (y // 20 - 14)), *([(110, y, desc)] if desc else []), *([(400, y, points)] if points else []), *plus, (470, y, "C"), (478, y, amount), (560, y, "l")]
+    items = [(40, 40, "HDFC Bank Credit Card Statement"), (40, 60, "Billing Period"), (140, 60, "01 Apr, 2026 - 30 Apr, 2026"),
+             (30, 100, "PREVIOUS STATEMENT DUES"), (180, 100, "PAYMENTS"), (270, 100, "PURCHASES"), (360, 100, "FINANCE CHARGES"), (460, 100, "TOTAL AMOUNT DUE"),
+             *(i for x, v in zip((30, 180, 270, 360, 460), ("5,000.00", "5,000.00", "4,000.00", "0.00", total)) for i in ((x, 118, "C"), (x + 7, 118, v))),
+             (330, 150, "MINIMUM DUE"), (450, 150, "DUE DATE"), (330, 168, "C"), (337, 168, "200.00"), (450, 168, "20 May, 2026"),
+             (25, 280, "DATE & TIME"), (110, 280, "TRANSACTION DESCRIPTION"), (400, 280, "REWARDS"), (478, 280, "AMOUNT"), (555, 280, "PI"),
+             *row(300, "CORNER SHOP", "1,500.00"), (110, 316, "CREDIT CARD PAYMENT \\(Ref#"), *row(320, "", "5,000.00", "", [(462, 320, "+")]), (110, 324, "0012345\\)"),
+             *row(340, "RAIL TICKETS", "2,500.00")]
+    doc = readers.read(pdf([items]), "x.pdf")
+    st = parse(doc)
+    assert (st.status, st.min_due, st.due_date.isoformat()) == (status, 20000, "2026-05-20"), st.problem
+    mine = {"bank": "HDFC", "kind": "card", "fields": {}, "columns": {"date": [20 / W, 105 / W], "desc": [106 / W, 390 / W], "amount": [455 / W, 540 / W]}}
+    for st in (st, template.read(doc, mine)):
+        assert st.status == status and [r.amount for r in st.rows] == [-150000, 500000, -250000]
+        assert ["CREDIT CARD PAYMENT" in r.desc for r in st.rows] == [False, True, False] and "0012345" in st.rows[1].desc
 
 
 def fees(ready, page=1):  # noqa: F811
