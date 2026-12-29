@@ -188,6 +188,23 @@ def charges(c, start, end):
                      "GROUP BY account_id, category ORDER BY total DESC", (start, end)).fetchall()
 
 
+CHARGED = ", ".join(f"-SUM(CASE WHEN x.kind='charge' AND {cond} THEN x.amount ELSE 0 END) AS {name}" for name, cond in {
+    "forex": "x.category='Forex markup'", "gst": "x.category='GST on charges'", "interest": "x.category='Interest charged'",
+    "other": "x.category NOT IN ('Forex markup','GST on charges','Interest charged')", "total": "1"}.items())
+
+
+def card_charges(c, start, end):
+    """What each credit card used in this time took, by sort of charge. A card that took nothing is listed too."""
+    return c.execute(f"SELECT x.account_id, x.owner_name, x.bank, x.last4, {CHARGED} FROM {counted()} x WHERE x.acct_type='card' AND x.date BETWEEN ? AND ? "
+                     "GROUP BY x.account_id ORDER BY total DESC, x.bank, x.last4", (start, end)).fetchall()
+
+
+def card_charge_rows(c, account, start, end):
+    """The transactions behind one card's charges."""
+    return c.execute(f"SELECT x.id, x.date, v.descr, {CHARGED} FROM {counted()} x JOIN v ON v.id=x.id WHERE x.kind='charge' AND x.acct_type='card' AND x.account_id=? AND x.date BETWEEN ? AND ? "
+                     "GROUP BY x.id ORDER BY x.date DESC, x.id DESC", (account, start, end)).fetchall()
+
+
 def forex(c, start, end):
     """Foreign card spending with its markup: the one printed under the purchase and inside its amount, or else the fees on the same card and day, shared out by amount."""
     rows = [dict(r) for r in c.execute("SELECT * FROM v WHERE (fx_cur IS NOT NULL OR markup>0) AND amount<0 AND kind='expense' AND date BETWEEN ? AND ? ORDER BY date", (start, end))]

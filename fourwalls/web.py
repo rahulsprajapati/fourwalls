@@ -873,10 +873,11 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         return go("/business")
 
     @app.get("/charges")
-    async def charges(request: Request, m: str = ""):
+    async def charges(request: Request, m: str = "", card: str = ""):
         m, span, offer = pick_period(m, months_with_data(), "fy" + reports.fy_start(date.today())[:4])
-        rows = reports.charges(store.c, *span)
-        return page(request, "charges.html", rows=rows, total=sum(r["total"] for r in rows), forex=reports.forex(store.c, *span), money_in=[r for r in reports.remittances(store.c) if span[0] <= r["date"] <= span[1]], m=m, offer=offer)
+        rows, cards = reports.charges(store.c, *span), reports.card_charges(store.c, *span)
+        chosen = next((x for x in cards if x["account_id"] == number(card)), None)
+        return page(request, "charges.html", rows=rows, cards=cards, card=chosen, card_rows=reports.card_charge_rows(store.c, chosen["account_id"], *span) if chosen else [], total=sum(r["total"] for r in rows), forex=reports.forex(store.c, *span), money_in=[r for r in reports.remittances(store.c) if span[0] <= r["date"] <= span[1]], m=m, offer=offer)
 
     # ---------- cash ----------
 

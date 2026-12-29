@@ -310,3 +310,32 @@ def test_filter_imported_files(ready):
         t = ready.get("/import" + q).text
         assert ("<td class=\"wrap\">01_hdfc_savings.pdf" in t, "<td class=\"wrap\">plain.csv" in t) == (hdfc, sbi), q
     assert "0 of 2 files" in ready.get("/import?check=mismatch").text
+
+
+def test_charges_of_each_credit_card(ready):
+    from fourwalls import reports
+    for name, bank, last4 in (("03_hdfc_credit_card.pdf", "HDFC", "4417"), ("05_kotak_credit_card.pdf", "Kotak", "1"), ("01_hdfc_savings.pdf", "HDFC", "9")):
+        ready.post(upload(ready, name) + "/save", data={"bank": bank, "kind": "savings" if "savings" in name else "card", "last4": last4, "owner": "new", "new_name": name, "new_kind": "person", "accept": "on"})
+    c, span = ready.app_store.c, ("2026-04-01", "2027-03-31")
+    kinds, cards = ("forex", "gst", "interest", "other"), reports.card_charges(c, *span)
+    assert {r["last4"] for r in cards} == {"4417", "1"}  # not the savings account
+    for r in cards:
+        rows = reports.card_charge_rows(c, r["account_id"], *span)
+        assert r["total"] == sum(r[k] for k in kinds) == sum(x["total"] for x in rows)
+        assert all(sum(x[k] for x in rows) == r[k] for k in kinds)
+    hdfc = next(r for r in cards if r["last4"] == "4417")
+    assert [hdfc[k] for k in kinds] == [6328 + 43596, 1139 + 7847, 0, 0]
+    assert sum(r["total"] for r in cards) == sum(r["total"] for r in reports.charges(c, *span) if r["last4"] != "9")
+    t = ready.get(f"/charges?m=all&card={hdfc['account_id']}").text
+    assert "HDFC 4417, charge by charge" in t and t.count("FCY MARKUP FEE") == 2 and "₹499.24" in t
+    assert t.count("Interest and late fees</th>") == 1  # only in the table of all cards, as this card has none
+    # A fee inside a purchase, on a card whose other charges are gone
+    c.execute("UPDATE tx SET kind='expense', category='Other' WHERE account_id=? AND kind='charge'", (hdfc["account_id"],))
+    c.execute("UPDATE tx SET markup=1000, markup_gst=180 WHERE descr LIKE 'HOTEL EXAMPLE%' AND account_id=?", (hdfc["account_id"],))
+    row = reports.card_charge_rows(c, hdfc["account_id"], *span)
+    assert [(r["descr"][:5], r["forex"], r["gst"], r["total"]) for r in row] == [("HOTEL", 1000, 180, 1180)]
+    c.execute("UPDATE tx SET markup=0, markup_gst=0")
+    assert next(r["total"] for r in reports.card_charges(c, *span) if r["last4"] == "4417") == 0  # still listed
+    assert "took no charges" in ready.get(f"/charges?m=all&card={hdfc['account_id']}").text
+    for bad in ("x", "999", ""):
+        assert "charge by charge" not in ready.get(f"/charges?m=all&card={bad}").text
