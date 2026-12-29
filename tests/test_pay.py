@@ -173,3 +173,22 @@ def test_pages(ready):  # noqa: F811
     text = ready.get(f"/tax?who={me}&fy=2026").text
     assert "TDS you paid for employees" in text and "₹28,000" in text and "₹60,000" in text
     assert ready.post("/people", data={"name": "New Person", "kind": "person", "staff": "on", "back": "1"}).url.path == "/salaries"
+
+
+def test_same_split_as_last_time(paid):
+    c, me, names, ids = paid
+    parts = dict(zip(names, (12 * L, 6 * L, 6 * L, 4 * L)))
+    row = lambda tid: c.execute("SELECT * FROM v WHERE id=?", (tid,)).fetchone()
+    assert ledger.last_split(c, row(ids[6])) == {"date": "2026-06-06", "parts": parts}
+    assert ledger.last_split(c, row(ids[5])) is None  # never its own split, and salaries do not count
+    ledger.mark(c, ids[6], "tds", {names[0]: 60 * L})
+    assert ledger.last_split(c, row(ids[5]))["parts"] == {names[0]: 60 * L}  # filled in backwards: the next one after it
+
+
+def test_same_split_button(ready):  # noqa: F811
+    c = ready.app_store.c
+    _, names, ids = fill(c)
+    assert "data-same" not in ready.get("/salaries?m=2026-06").text + ready.get(f"/tx/{ids[6]}").text
+    ledger.mark(c, ids[5], "tds", {names[0]: 20 * L, names[1]: 8 * L})
+    for page in (ready.get("/salaries?m=2026-06").text, ready.get(f"/tx/{ids[6]}").text):
+        assert page.count("Same TDS as last time, 6 Jun 2026") == 1 and 'data-last="20000.00"' in page and 'data-last="8000.00"' in page and 'data-last=""' in page

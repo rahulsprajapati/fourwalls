@@ -90,6 +90,12 @@ def test_mismatch_needs_a_tick(ready):
     assert ready.app_store.c.execute("SELECT count(*) FROM entities").fetchone()[0] == 0
     assert ready.post(path + "/save", data={**form, "accept": "on"}).status_code == 200
     assert "not fully checked" in ready.get("/attention").text
+    done = ready.get("/import").text
+    assert "Does not add up<small>The balance does not add up at" in done and "No balance to check" not in done
+    raw = b"Date,Narration,Debit,Credit\n01/11/2026,TEA,20.00,\n"
+    path = upload(ready, "plain.csv", raw)
+    assert ready.post(path + "/save", data={**form, "last4": "1111", "accept": "on"}).status_code == 200
+    assert "No balance to check<small>No balances were found" in ready.get("/import").text
 
 
 def test_columns_are_remembered(ready):
@@ -240,3 +246,27 @@ def test_plan_page(ready):
     r = ready.get("/tax/export?who=1&fy=2026")
     assert r.content[:2] == b"PK" and re.search(r'filename="Fourwalls-[\w-]+-2026-27\.xlsx"', r.headers["content-disposition"])
     assert ready.get("/tax/export?who=99&fy=2026").status_code == 400
+
+
+def test_reset_needs_the_word_and_the_passphrase(ready, tmp_path):
+    import keyring
+    from fourwalls.web import Keys
+    add(ready, "01_hdfc_savings.pdf")
+    s, keys = ready.app_store, Keys(tmp_path / "data")
+    backup = s.export(tmp_path / "mine.fwbackup")
+    s.restore(backup.read_bytes(), PASS)  # leaves an older copy in the data folder
+    for what in ("passphrase", "email password", "file passwords"):
+        keys.set(what, "[]")
+    (s.folder / "notes.txt").write_text("not ours")
+    upload(ready, "02_hdfc_current.xlsx")
+    asked = ready.get("/settings/reset").text
+    assert "1 statement, 15 transactions" in asked and "1 older copy" in asked and "never made a backup" in asked
+    for bad in ({}, {"word": "delete", "passphrase": PASS}, {"word": "DELETE", "passphrase": "wrong"}, {"passphrase": PASS}):
+        r = ready.post("/settings/reset", data=bad)
+        assert r.status_code == 400 and "Nothing was deleted" in r.text
+    assert s.c.execute("SELECT count(*) FROM tx").fetchone()[0] == 15 and len(s.copies()) == 1 and ready.pending
+    r = ready.post("/settings/reset", data={"word": "DELETE", "passphrase": PASS})
+    assert r.url.path == "/setup" and not ready.pending and not keyring.get_keyring().d
+    assert [p.name for p in s.folder.iterdir()] == ["notes.txt"] and backup.exists()
+    ready.post("/setup", data={"passphrase": "another passphrase", "again": "another passphrase"})
+    assert s.c.execute("SELECT count(*) FROM tx").fetchone()[0] == 0

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import sqlcipher3
 
-VERSION = 11
+VERSION = 12
 MIN_PASSPHRASE = 10
 SCHEMA = """
 CREATE TABLE entities(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN('person','business','huf')),
@@ -84,6 +84,8 @@ UPDATE shares SET month=(SELECT strftime('%Y-%m', date, 'start of month', '-1 mo
 ALTER TABLE tx ADD COLUMN tax_fy TEXT NOT NULL DEFAULT '';
 """, 11: """
 ALTER TABLE tx ADD COLUMN tax_fee INTEGER NOT NULL DEFAULT 0;
+""", 12: """
+ALTER TABLE tx ADD COLUMN pos REAL;
 """}  # `v` leaves out employees, so nothing adds them up by accident; `every` is only for showing one person or one transaction
 
 
@@ -172,6 +174,20 @@ class Store:
         self.export(self.path, new)
         self.close()
         self.open(new)
+
+    def copies(self):
+        """What was here before each restore."""
+        return list(self.folder.glob("before-restore-*.db"))
+
+    def reset(self, passphrase):
+        """Deletes the database and every older copy in the data folder. Backups in other folders stay."""
+        if not secrets.compare_digest(passphrase.encode(), self.passphrase.encode()):
+            raise WrongPassphrase
+        self.close()
+        self.passphrase = None
+        # The database goes last, so if a copy cannot be deleted Fourwalls still opens and this can be tried again
+        for p in [*self.copies(), *self.folder.glob("*.restore"), *self.folder.glob(".*.part"), *self.folder.glob("fourwalls.db-*"), self.path]:
+            p.unlink(missing_ok=True)
 
     def export(self, target, passphrase=None):
         """A complete encrypted copy, written fully before it gets its final name."""

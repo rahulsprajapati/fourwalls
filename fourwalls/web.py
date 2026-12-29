@@ -28,8 +28,8 @@ TYPES = {"savings": "Savings", "current": "Current", "card": "Credit card", "cas
 
 
 # What a paired device may open. A person's device gets only this list; every other page is refused.
-PERSON = {"GET": r"/|/import|/import/[0-9a-f]+(/map|/page/\d+)?|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+",
-          "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|empty|map|save|discard)|/statements/\d+/undo|/cash|/cash/count|/cash/\d+/delete"}
+PERSON = {"GET": r"/|/import|/import/[0-9a-f]+(/map|/page/\d+)?|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+|/statements/\d+",
+          "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|empty|map|save|discard)|/statements/\d+(/undo)?|/cash|/cash/count|/cash/\d+/delete"}
 # Never from another device, not even an admin's
 MAC_ONLY = r"/((setup|unlock|restore|backup|settings|devices)(/.*)?|messages/(build|show|on|off|fetch|forget))"
 BUDGET = ledger.CATEGORIES[:ledger.CATEGORIES.index("Salary")]  # the ones money is spent on
@@ -84,6 +84,14 @@ class Keys:
             keyring.set_password("Fourwalls " + what, self.name, value)
         except Exception:
             log.warning("The Keychain could not be written.")
+
+    def forget(self):
+        for what in ("passphrase", "email password", "file passwords"):
+            try:
+                if self.get(what) is not None:
+                    keyring.delete_password("Fourwalls " + what, self.name)
+            except Exception:
+                log.warning("The Keychain could not be changed.")
 
     def files(self):
         return json.loads(self.get("file passwords") or "[]")
@@ -686,6 +694,45 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             del pending[key]
         return go("/import")
 
+    @app.get("/statements/{sid}")
+    async def statement(request: Request, sid: int, saved: str = ""):
+        own(request.state.only, "statements", sid)
+        return statement_page(request, sid, saved=bool(saved))
+
+    def statement_page(request, sid, typed=None, error="", saved=False):
+        s = store.c.execute("SELECT s.*, a.bank, a.type, a.last4 FROM statements s JOIN accounts a ON a.id=s.account_id WHERE s.id=? AND a.type IN('savings','current','card')", (sid,)).fetchone()
+        if not s:
+            raise ValueError("That import no longer exists.")
+        rows = ledger.statement_rows(store.c, sid)
+        also = {}  # the other files that have the same transaction
+        for r in store.c.execute("SELECT t.id, s.file FROM tx t JOIN tx o ON COALESCE(o.dup_of,o.id)=COALESCE(t.dup_of,t.id) AND o.id<>t.id JOIN statements s ON s.id=o.statement_id WHERE t.statement_id=?", (sid,)):
+            also.setdefault(r["id"], []).append(r["file"])
+        return page(request, "statement.html", status=400 if error else 200, s=s, rows=rows, also=also, off=ledger.breaks(s, rows) if s["type"] != "card" else set(), typed=typed or {}, error=error, saved=saved)
+
+    @app.post("/statements/{sid}")
+    async def fix(request: Request, sid: int):
+        own(request.state.only, "statements", sid)
+        form = await request.form(max_fields=1_000_000)
+        get = lambda k: " ".join(form.get(k, "").split())
+        optional = lambda k: paise(get(k)) if get(k) else None
+
+        def row(n):
+            out, into = optional(f"out_{n}"), optional(f"in_{n}")
+            if not get(f"date_{n}") or not get(f"descr_{n}"):
+                raise ValueError("Every row needs a date and details.")
+            if (out is None) == (into is None) or (out or into or 0) <= 0:
+                raise ValueError(f"Enter either money out or money in, above zero, for \"{get(f'descr_{n}')[:50]}\".")
+            return dict(date=date.fromisoformat(get(f"date_{n}")).isoformat(), descr=get(f"descr_{n}"), amount=into or -out, balance=optional(f"balance_{n}"))
+        try:
+            ids = [int(k[5:]) for k in form if re.fullmatch(r"date_\d+", k)]
+            drop = {i for i in ids if form.get(f"drop_{i}")}
+            fresh = [n for n in ("a", "b", "c") if any(get(f"{k}_{n}") for k in ("date", "descr", "out", "in", "balance"))]
+            ledger.fix(store.c, sid, {i: row(i) for i in ids if i not in drop}, drop, [row(n) for n in fresh], optional("opening"), optional("closing"))
+        except ValueError as e:  # shown on the same page, so what was typed is not lost
+            store.c.rollback()
+            return statement_page(request, sid, form, str(e))
+        return go(f"/statements/{sid}", saved=1)
+
     @app.post("/statements/{sid}/undo")
     async def undo(request: Request, sid: int):
         own(request.state.only, "statements", sid)
@@ -723,7 +770,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         markable = not request.state.only and not t["staff"] and t["amount"] < 0 and t["statement_id"] is not None
         given = {r["entity_id"]: r["amount"] for r in store.c.execute("SELECT COALESCE(e.merged_into,e.id) AS entity_id, SUM(s.amount) AS amount FROM shares s JOIN entities e ON e.id=s.entity_id WHERE s.tx_id=? GROUP BY 1", (tid,))}
         month = store.c.execute("SELECT month FROM shares WHERE tx_id=?", (tid,)).fetchone() if t["category"] == "TDS" else None
-        return page(request, "tx.html", month=month and month["month"], months=ledger.tds_months(t["date"]), t=t, other=other, said=said, markable=markable, people=ledger.payees(store.c, t["root"]) if markable else [], given=given, years=ledger.tax_years(t["date"]), payer=next((o["name"] for o in ledger.owners(store.c, True) if o["id"] == t["root"]), ""))
+        return page(request, "tx.html", month=month and month["month"], months=ledger.tds_months(t["date"]), t=t, other=other, said=said, markable=markable, people=ledger.payees(store.c, t["root"]) if markable else [], last=ledger.last_split(store.c, t) if markable else None, given=given, years=ledger.tax_years(t["date"]), payer=next((o["name"] for o in ledger.owners(store.c, True) if o["id"] == t["root"]), ""))
 
     @app.post("/tx/{tid}/mark")
     async def mark(request: Request, tid: int):
@@ -787,6 +834,8 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     async def salaries(request: Request, m: str = ""):
         m, span, offer = pick_period(m, months_with_data(), "fy" + reports.fy_start(date.today())[:4])
         people, rows = reports.pay(store.c, *span)
+        for t in rows:
+            t["last"] = ledger.last_split(store.c, t) if (t["ask"] or t["tds"]) and not t["given"] else None
         return page(request, "salaries.html", names={o["id"]: o["name"] for o in ledger.owners(store.c, True)}, tds_by={x: sum(p["months"].get(x, 0) for p in people) for x in sorted({x for p in people for x in p["months"]})}, m=m, offer=offer, people=people, rows=rows, people_for={r: ledger.payees(store.c, r) for r in {t["root"] for t in rows}}, staff=[o for o in ledger.owners(store.c, True) if o["staff"]])
 
     @app.post("/rules/{rid}/delete")
@@ -975,6 +1024,33 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             raise ValueError("Fourwalls cannot restart itself here. Close it and open it again.")
         asyncio.get_running_loop().call_later(0.5, again)  # after this page has been sent
         return page(request, "restart.html")
+
+    @app.post("/settings/close")
+    async def close(request: Request):
+        if not (stop := getattr(app.state, "stop", None)):
+            raise ValueError("Fourwalls cannot close itself here. Stop it where you started it.")
+        asyncio.get_running_loop().call_later(0.5, stop)  # after this page has been sent
+        return page(request, "closed.html")
+
+    @app.get("/settings/reset")
+    async def reset(request: Request):
+        n = {t: store.c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("statements", "tx")}
+        return page(request, "reset.html", n=n, copies=len(store.copies()), last=store.get("backup_last"), folder=store.get("backup_folder"))
+
+    @app.post("/settings/reset")
+    async def do_reset(word: str = Form(""), passphrase: str = Form("")):
+        if word.strip() != "DELETE":
+            raise ValueError("Type DELETE in capital letters to confirm. Nothing was deleted.")
+        try:
+            store.reset(passphrase)
+        except WrongPassphrase:
+            await asyncio.sleep(1)
+            raise ValueError("The passphrase is not right. Nothing was deleted.")
+        pending.clear()
+        pairing.now = None
+        keys.forget()
+        await sync_lan()
+        return go("/setup")
 
     # ---------- investments and net worth ----------
 

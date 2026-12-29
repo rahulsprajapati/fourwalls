@@ -73,7 +73,7 @@ def follows(day, start):
 def bank_balance(c, account, end):
     """(balance, the day it is for, whether it was calculated), or (None, None, False).
     Starts from the newest balance a statement gave and adds the transactions of later statements that have none."""
-    r = c.execute("SELECT date, balance AS had, 1 AS first, id FROM v WHERE account_id=? AND date<=? AND balance IS NOT NULL "
+    r = c.execute("SELECT date, balance AS had, 1 AS first, COALESCE(pos,id) AS id FROM v WHERE account_id=? AND date<=? AND balance IS NOT NULL "
                   "UNION ALL SELECT end, closing, 0, id FROM statements WHERE account_id=? AND end<=? AND closing IS NOT NULL ORDER BY 1 DESC, 3 DESC, 4 DESC LIMIT 1", (account, end, account, end)).fetchone()
     if not r:
         return None, None, False
@@ -359,7 +359,7 @@ def attention(c):
     items = []
     add = lambda key, title, detail, link: items.append({"key": key, "title": title, "detail": detail, "link": link})
     for s in c.execute("SELECT * FROM statements WHERE status<>'ok'"):
-        add(f"statement-{s['id']}", f"{s['file']} was not fully checked", s["problem"] or "", "/people")
+        add(f"statement-{s['id']}", f"{s['file']} was not fully checked", s["problem"] or "", f"/statements/{s['id']}")
     for key, title, detail in messages.flags(c):
         add(key, title, detail, "/messages")
     for t in c.execute("SELECT * FROM v WHERE descr LIKE '%SALARY%' AND (descr LIKE '%HUF%' OR owner_kind='huf')").fetchall():

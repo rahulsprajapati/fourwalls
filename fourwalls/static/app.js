@@ -79,6 +79,12 @@ document.querySelectorAll('form[data-divide]').forEach(f => {
   if (whole) whole.addEventListener('change', () => { if (whole.value) parts.forEach(p => { p.value = ''; }); show(); });
   show();
 });
+document.querySelectorAll('[data-same]').forEach(b => b.addEventListener('click', () => {
+  const f = document.getElementById(b.dataset.same), parts = [...f.querySelectorAll('[data-last]')], box = f.closest('details');
+  if (box) box.open = true;
+  parts.forEach(p => { p.value = p.dataset.last; p.dispatchEvent(new Event('input')); });
+  parts[0].focus();
+}));
 document.querySelectorAll('form[data-tax]').forEach(f => {
   const tax = f.elements.tax, out = f.querySelector('[data-left]');
   const show = () => {

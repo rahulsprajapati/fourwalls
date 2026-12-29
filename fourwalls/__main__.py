@@ -38,12 +38,15 @@ if not url:
     app, again = create_app(a.data, token, a.port), threading.Event()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=a.port, access_log=False, log_level="warning", proxy_headers=False))
 
-    def restart():
-        again.set()
+    def stop():
         server.should_exit = True
         if not (a.serve or a.browser):
             desktop.close_window()
-    app.state.restart = restart
+
+    def restart():
+        again.set()
+        stop()
+    app.state.stop, app.state.restart = stop, restart
     if a.serve or a.browser:
         if a.browser:
             threading.Timer(1, webbrowser.open, [url]).start()

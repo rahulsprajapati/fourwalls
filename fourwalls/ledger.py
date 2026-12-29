@@ -5,7 +5,7 @@ from datetime import date, datetime
 from difflib import SequenceMatcher
 
 from . import messages
-from .parse import foreign, rupees
+from .parse import Row, Statement, check, foreign, rupees
 
 KINDS = ["expense", "income", "transfer", "investment", "charge", "tax", "refund"]
 CATEGORIES = ["Groceries", "Food", "Rent", "Utilities", "Fuel", "Travel", "Shopping", "Health", "Insurance", "Entertainment", "Subscriptions",
@@ -264,17 +264,139 @@ def save_deel(c, rows, file, entity, digest):
     return new, len(rows) - new
 
 
+def _hand_over(c, t):
+    """Before a transaction is deleted: its first copy from another statement takes its place, with any edits made."""
+    copies = [r["id"] for r in c.execute("SELECT id FROM tx WHERE dup_of=? AND statement_id<>? ORDER BY id", (t["id"], t["statement_id"]))]
+    if copies:
+        c.execute("UPDATE tx SET dup_of=NULL, kind=?, category=?, src=?, biz_pct=?, biz_ok=?, note=?, include_tax=?, tax_fy=?, tax_fee=? WHERE id=?",
+                  (t["kind"], t["category"], t["src"], t["biz_pct"], t["biz_ok"], t["note"], t["include_tax"], t["tax_fy"], t["tax_fee"], copies[0]))
+        c.execute("UPDATE shares SET tx_id=? WHERE tx_id=?", (copies[0], t["id"]))
+        c.executemany("UPDATE tx SET dup_of=? WHERE id=?", [(copies[0], x) for x in copies[1:]])
+
+
+# ---------- correcting a saved import ----------
+
+def statement_rows(c, sid):
+    """A statement's rows in its own order, including those hidden because another statement has them too."""
+    return c.execute("SELECT * FROM tx WHERE statement_id=? ORDER BY COALESCE(pos,id)", (sid,)).fetchall()
+
+
+def breaks(s, rows):
+    """The ids of the rows whose balance does not follow from the row before."""
+    had, out = s["opening"], set()
+    for r in rows:
+        if None not in (had, r["balance"]) and had + r["amount"] != r["balance"]:
+            out.add(r["id"])
+        had = r["balance"]
+    return out
+
+
+def _place(rows, opening, new):
+    """Where a missing row belongs, as a `pos`: where its balance fits, or else after the last row up to its date."""
+    at = lambda r: r["id"] if r["pos"] is None else r["pos"]
+    before = [opening, *(r["balance"] for r in rows)]
+    days = [r["date"] for r in rows]
+    fits = [i for i, b in enumerate(before) if None not in (b, new["balance"]) and b + new["amount"] == new["balance"]
+            and (not i or days[i - 1] <= new["date"]) and (i == len(rows) or new["date"] <= days[i])]
+    i = fits[0] if fits else max((n + 1 for n, d in enumerate(days) if d <= new["date"]), default=0)
+    if i == len(rows):
+        return None
+    return (at(rows[i - 1]) + at(rows[i])) / 2 if i else at(rows[0]) - 1
+
+
+def _change(c, t, new):
+    """Corrects one row, and its copies in other statements of the account."""
+    tid = t["dup_of"] or t["id"]
+    t = c.execute("SELECT * FROM tx WHERE id=?", (tid,)).fetchone()
+    if new["amount"] != t["amount"]:
+        parts = [r[0] for r in c.execute("SELECT amount FROM shares WHERE tx_id=?", (tid,))]
+        if new["amount"] < 0 and parts == [-t["amount"]]:
+            c.execute("UPDATE shares SET amount=? WHERE tx_id=?", (-new["amount"], tid))
+        elif (parts or t["tax_fee"] or t["include_tax"]) and sum(parts) + t["tax_fee"] >= -new["amount"] + bool(parts):
+            raise ValueError(f"\"{t['descr'][:50]}\" is marked as salary, TDS or advance tax for more than the new amount. Remove that mark on the transaction's own page first.")
+    cur, amt = foreign(new["descr"])
+    turned = (new["amount"] < 0) != (t["amount"] < 0)  # money in instead of out, so what it was marked as cannot be right
+    c.execute("UPDATE tx SET date=?, amount=?, descr=?, balance=?, fx_cur=?, fx_amt=?, src=CASE WHEN ? THEN 'auto' ELSE src END WHERE id=? OR dup_of=?",
+              (new["date"], new["amount"], new["descr"], new["balance"], cur, amt, turned, tid, tid))
+    c.execute("UPDATE tx SET date=?, amount=? WHERE src='mirror' AND pair=?", (new["date"], -new["amount"], tid))
+    return tid
+
+
+def _join(c, tid):
+    """Hides a corrected row, or the one it now equals, when another statement of the account has the same transaction."""
+    t = c.execute("SELECT * FROM tx WHERE id=?", (tid,)).fetchone()
+    files = lambda x: {r[0] for r in c.execute("SELECT statement_id FROM tx WHERE id=? OR dup_of=?", (x, x))}
+    mine = files(tid)
+    for o in c.execute("SELECT * FROM tx WHERE account_id=? AND date=? AND amount=? AND id<>? AND dup_of IS NULL AND statement_id IS NOT NULL ORDER BY id", (t["account_id"], t["date"], t["amount"], tid)).fetchall():
+        if _key(o) == _key(t) and not mine & files(o["id"]):
+            keep, hide = (tid, o["id"]) if t["src"] == "user" else (o["id"], tid)
+            c.execute("UPDATE tx SET dup_of=? WHERE id=? OR dup_of=?", (keep, hide, hide))
+            c.execute("DELETE FROM shares WHERE tx_id=?", (hide,))
+            return
+
+
+def _recheck(c, sid):
+    s = c.execute("SELECT s.*, a.type FROM statements s JOIN accounts a ON a.id=s.account_id WHERE s.id=?", (sid,)).fetchone()
+    st = Statement(s["file"], kind=s["type"], opening=s["opening"], closing=s["closing"], total_due=s["total_due"],
+                   rows=[Row(date.fromisoformat(r["date"]), r["descr"], r["ref"], r["amount"], r["balance"]) for r in statement_rows(c, sid)])
+    bank = st.kind != "card"
+    if bank and s["status"] == "unchecked" and st.opening is not None:
+        st.closing = None  # it was calculated from the opening balance, so it proves nothing
+    check(st)
+    if bank and st.status == "unchecked":
+        moved = sum(r.amount for r in st.rows)
+        if st.opening is not None:
+            st.closing = st.opening + moved
+        elif st.closing is not None:
+            st.opening = st.closing - moved
+    c.execute("UPDATE statements SET opening=?, closing=?, status=?, problem=? WHERE id=?", (st.opening, st.closing, st.status, st.problem, sid))
+
+
+def fix(c, sid, changes, drop, added, opening, closing):
+    """Corrects a saved import and checks it again. `changes` is {id: row} and `added` a list of rows, a row being {date, descr, amount, balance}.
+    For a card, `closing` is the total due."""
+    s = c.execute("SELECT s.*, a.type FROM statements s JOIN accounts a ON a.id=s.account_id WHERE s.id=? AND a.type IN('savings','current','card')", (sid,)).fetchone()
+    if not s:
+        raise ValueError("That import no longer exists.")
+    span = lambda: c.execute("SELECT min(date), max(date) FROM tx WHERE statement_id=?", (sid,)).fetchone()
+    was, touched = span(), {sid}
+    for t in statement_rows(c, sid):
+        if t["id"] in drop:
+            t = c.execute("SELECT * FROM tx WHERE id=?", (t["id"],)).fetchone()  # an earlier correction may have moved it
+            if t["dup_of"] is None:
+                _hand_over(c, t)
+            c.execute("UPDATE tx SET pair=NULL WHERE pair=? AND src<>'mirror'", (t["id"],))
+            c.execute("DELETE FROM tx WHERE id=?", (t["id"],))
+        elif (new := changes.get(t["id"])) and any(new[k] != t[k] for k in new):
+            tid = _change(c, t, new)
+            touched |= {r[0] for r in c.execute("SELECT statement_id FROM tx WHERE id=? OR dup_of=?", (tid, tid))}
+            _join(c, tid)
+    if s["type"] == "card":
+        c.execute("UPDATE statements SET opening=?, total_due=? WHERE id=?", (opening, closing, sid))
+    elif s["status"] != "unchecked" or (opening, closing) != (None, None):  # left empty, a calculated balance stays
+        c.execute("UPDATE statements SET opening=?, closing=?, status='mismatch' WHERE id=?", (opening, closing, sid))
+    for new in added:
+        cur, amt = foreign(new["descr"])
+        _join(c, c.execute("INSERT INTO tx(account_id,statement_id,date,amount,descr,balance,kind,category,fx_cur,fx_amt,pos) VALUES(?,?,?,?,?,?,'expense','Other',?,?,?)",
+                           (s["account_id"], sid, new["date"], new["amount"], new["descr"], new["balance"], cur, amt, _place(statement_rows(c, sid), opening, new))).lastrowid)
+    now = span()
+    if now[0]:
+        # A period that came from the rows follows them; one printed on the statement only ever grows
+        start = now[0] if s["start"] in (None, was[0]) else min(s["start"], now[0])
+        end = now[1] if s["end"] in (None, was[1]) else max(s["end"], now[1])
+        c.execute("UPDATE statements SET start=?, end=? WHERE id=?", (start, end, sid))
+    for x in touched:
+        _recheck(c, x)
+    refresh(c)
+    c.commit()
+
+
 def undo(c, sid):
     """Removes a statement. Where another statement covers the same rows, its copies take over with any edits made."""
     if not c.execute("SELECT 1 FROM statements WHERE id=?", (sid,)).fetchone():
         raise ValueError("That import no longer exists.")
     for t in c.execute("SELECT * FROM tx WHERE statement_id=? AND dup_of IS NULL", (sid,)).fetchall():
-        copies = [r["id"] for r in c.execute("SELECT id FROM tx WHERE dup_of=? AND statement_id<>? ORDER BY id", (t["id"], sid))]
-        if copies:
-            c.execute("UPDATE tx SET dup_of=NULL, kind=?, category=?, src=?, biz_pct=?, biz_ok=?, note=?, include_tax=?, tax_fy=?, tax_fee=? WHERE id=?",
-                      (t["kind"], t["category"], t["src"], t["biz_pct"], t["biz_ok"], t["note"], t["include_tax"], t["tax_fy"], t["tax_fee"], copies[0]))
-            c.execute("UPDATE shares SET tx_id=? WHERE tx_id=?", (copies[0], t["id"]))
-            c.executemany("UPDATE tx SET dup_of=? WHERE id=?", [(copies[0], x) for x in copies[1:]])
+        _hand_over(c, t)
     c.execute("UPDATE tx SET pair=NULL WHERE pair IN (SELECT id FROM tx WHERE statement_id=?) AND src<>'mirror'", (sid,))
     c.execute("DELETE FROM tx WHERE statement_id=?", (sid,))
     c.execute("DELETE FROM deel WHERE statement_id=?", (sid,))
@@ -396,6 +518,13 @@ def tds_months(day):
     y, m = int(day[:4]), int(day[5:7])
     back = lambda n: "{}-{:02}".format(*(lambda k: (k // 12, k % 12 + 1))(y * 12 + m - 1 - n))
     return [back(n) for n in (1, 0, *range(2, 25))]
+
+
+def last_split(c, t):
+    """{date, parts: {id: paise}} of the TDS payment nearest before this one by the same payer, or else the nearest after it."""
+    near = c.execute("SELECT id, date FROM v WHERE id<>? AND root=? AND category='TDS' AND id IN (SELECT tx_id FROM shares) "
+                     "ORDER BY date>?, abs(julianday(date)-julianday(?)), id DESC LIMIT 1", (t["id"], t["root"], t["date"], t["date"])).fetchone()
+    return near and {"date": near["date"], "parts": dict(tuple(r) for r in c.execute("SELECT COALESCE(e.merged_into,e.id), SUM(s.amount) FROM shares s JOIN entities e ON e.id=s.entity_id WHERE s.tx_id=? GROUP BY 1", (near["id"],)))}
 
 
 def tax_years(day):

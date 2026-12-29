@@ -69,6 +69,11 @@ def window(url):
     def icon():
         AppHelper.callAfter(lambda: NSApplication.sharedApplication().setApplicationIconImage_(NSImage.alloc().initWithContentsOfFile_(str(HERE / "static/logo.svg"))))
     w.events.shown += icon
+
+    def closed():  # also when Fourwalls itself runs in the background, not in this program
+        if (w.get_current_url() or "").endswith("/settings/close"):
+            w.destroy()
+    w.events.loaded += closed
     webview.start()
 
 

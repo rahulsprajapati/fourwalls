@@ -102,7 +102,7 @@ def test_person_is_refused_everything_else(app):
     d = paired(app, app.state.ids["kavya"])
     allowed = {"/", "/pair", "/import", "/transactions", "/spending", "/cash"}
     for m, p in every_path(app):
-        if m == "GET" and p not in allowed and not re.match(r"/(tx|receipt|import)/", p):
+        if m == "GET" and p not in allowed and not re.match(r"/(tx|receipt|import|statements)/", p):
             assert d.get(p).status_code == 403, p
     for p in ("/tx/1", "/people", "/business", "/attention", "/backup", "/restore", "/cash/1/move", "/accounts/1/limit", "/dues/3/paid", "/devices/access", "/settings/email", "/rules/1/delete"):
         assert d.post(p, data={}).status_code == 403, p
@@ -114,6 +114,7 @@ def test_person_cannot_change_others(app):
     snack = c.execute("SELECT id FROM tx WHERE descr LIKE '%snack'").fetchone()[0]
     assert d.post(f"/cash/{snack}/delete").status_code == 400
     assert d.post("/statements/1/undo").status_code == 400
+    assert d.get("/statements/1").status_code == d.post("/statements/1", data={"closing": "1"}).status_code == 400
     assert c.execute("SELECT count(*) FROM tx").fetchone()[0] == before
     d.post("/cash", data={"owner": ids["rohan"], "date": "2026-11-17", "amount": "50", "descr": "Pen"})
     assert c.execute("SELECT owner FROM v WHERE descr='Pen'").fetchone()[0] == ids["kavya"]
@@ -409,6 +410,9 @@ def test_restart_keeps_the_private_link(tmp_path):
         assert b"Restarting" in web.open(urllib.request.Request(base + "/settings/restart", b"", {"Origin": base})).read()
         assert wait(started) == before and p.poll() is None
         assert web.open(base + "/").url == base + "/unlock"  # the cookie still works; without the Keychain it asks for the passphrase
+        web.open(urllib.request.Request(base + "/unlock", b"passphrase=correct+horse+battery", {"Origin": base}))
+        assert b"is closed" in web.open(urllib.request.Request(base + "/settings/close", b"", {"Origin": base})).read()
+        assert p.wait(10) == 0  # a clean end, so macOS does not start it again
     finally:
         p.terminate()
         p.wait(10)

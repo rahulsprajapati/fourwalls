@@ -20,7 +20,7 @@ To get an app you can double-click, run this once. It makes `Fourwalls.app` in t
 uv run python -m fourwalls --make-app
 ```
 
-After updating the code, choose "Restart now" in Settings. It also restarts the copy that runs in the background.
+After updating the code, choose "Restart now" in Settings. It also restarts the copy that runs in the background. "Close Fourwalls" stops both, and "Delete all data" removes everything except your backup files.
 
 Use `--browser` to open in your browser instead, or `--serve` to run with no window.
 
@@ -101,6 +101,7 @@ uv run pytest -q -n 6
 
 - A payment counts as recurring only when it repeats at even gaps: monthly, quarterly or yearly. Bank messages are not used for this until their statement is imported.
 
+- To correct a saved import, choose Fix or Recheck next to it in Import. You can change, add or remove rows and balances, and Fourwalls checks it again. It does not keep the original file, so have that open next to it.
 - Bank layouts were built from made-up samples. If a PDF is read wrongly, open it in Import, choose "Point at the data on the page" and drag over each column. The template is remembered for later statements with the same table heading. Other files ask what each column is.
 - Reminders and phone access need the Mac awake and Fourwalls running. "Start at login" in Settings keeps it running.
 - Tax figures are estimates to plan with, not a return. Gains leave out charges, bonuses and splits, and a fund counts as equity unless its name says debt.
