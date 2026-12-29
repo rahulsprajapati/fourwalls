@@ -94,3 +94,10 @@ document.querySelectorAll('form[data-tax]').forEach(f => {
   tax.addEventListener('input', show);
   show();
 });
+document.querySelectorAll('[data-all]').forEach(all => {
+  const f = document.getElementById(all.dataset.all), boxes = [...f.elements].filter(e => e.type === 'checkbox'), button = f.querySelector('button');
+  const show = () => { const n = boxes.filter(b => b.checked).length; button.disabled = !n; button.textContent = n ? `Undo ${n} ticked ${n === 1 ? 'file' : 'files'}` : 'Undo ticked files'; all.checked = n === boxes.length; all.indeterminate = n > 0 && !all.checked; };
+  all.addEventListener('change', () => { boxes.forEach(b => { b.checked = all.checked; }); show(); });
+  boxes.forEach(b => b.addEventListener('change', show));
+  show();
+});

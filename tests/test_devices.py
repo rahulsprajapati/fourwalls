@@ -113,7 +113,7 @@ def test_person_cannot_change_others(app):
     before = c.execute("SELECT count(*) FROM tx").fetchone()[0]
     snack = c.execute("SELECT id FROM tx WHERE descr LIKE '%snack'").fetchone()[0]
     assert d.post(f"/cash/{snack}/delete").status_code == 400
-    assert d.post("/statements/1/undo").status_code == 400
+    assert d.post("/statements/1/undo").status_code == d.post("/statements/undo", data={"id": [1]}).status_code == 400
     assert d.get("/statements/1").status_code == d.post("/statements/1", data={"closing": "1"}).status_code == 400
     assert c.execute("SELECT count(*) FROM tx").fetchone()[0] == before
     d.post("/cash", data={"owner": ids["rohan"], "date": "2026-11-17", "amount": "50", "descr": "Pen"})

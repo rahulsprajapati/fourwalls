@@ -1,5 +1,6 @@
 """Turns tables into a statement and checks that its arithmetic adds up."""
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -126,6 +127,8 @@ class Row:
     amount: int | None = None  # paise; money out is negative
     balance: int | None = None
     hint: str | None = None
+    markup: int = 0  # forex fee and its GST, when the bill prints them under a purchase whose amount includes them
+    markup_gst: int = 0
 
 
 @dataclass
@@ -322,6 +325,45 @@ def _signs(st):
     return st
 
 
+def _refunds(st, text, gap):
+    """A bill can mark a refund only by the reward points it takes back: "-12.50 1,250.00". Used only when that explains the whole `gap`."""
+    back = Counter()
+    for l in text.splitlines():
+        if (m := re.search(r"\s-\d[\d,]*(?:\.\d+)?\s+([\d,]+\.\d{2})$", l.strip())) and (day := parse_date(SERIAL.sub("", l), st.end)[0]):
+            back[day, -to_paise(m[1])[0]] += 1
+    rows = []
+    for r in st.rows:
+        if back[r.date, r.amount] > 0:
+            back[r.date, r.amount] -= 1
+            rows.append(r)
+    if rows and abs(gap + 2 * sum(r.amount for r in rows)) < 100:
+        for r in rows:
+            r.amount = -r.amount
+
+
+GST_LINE = r"\bGST\s*@\s*\d+(?:\.\d+)?%\s*=\s*([\d,]+\.\d+)"
+FEE_LINE = r"\bforex fee\s*=\s*([\d,]+\.\d+)"
+
+
+def _fees(st, text):
+    """The "Forex Fee = 35.00" and "GST @ 18% = 6.30" printed under a purchase go to its row and out of its description."""
+    lines, found = [l.strip() for l in text.splitlines()], {}
+    for i, l in enumerate(lines):
+        if (m := re.search(FEE_LINE + r".*\s([\d,]+\.\d{2})$", l, re.I)) and (day := parse_date(SERIAL.sub("", l), st.end)[0]):
+            gst = 0
+            for x in lines[i + 1:i + 7]:  # a page can end between the two
+                if parse_date(SERIAL.sub("", x), st.end)[0]:
+                    break
+                if g := re.search(GST_LINE, x, re.I):
+                    gst = to_paise(g[1])[0]
+                    break
+            found.setdefault((day, -to_paise(m[2])[0]), []).append((to_paise(m[1])[0], gst))
+    for r in st.rows:
+        if (fees := found.get((r.date, r.amount))) and sum(fees[0]) < -r.amount:
+            r.markup, r.markup_gst = fees.pop(0)
+            r.desc = " ".join(re.sub(f"{FEE_LINE}|{GST_LINE}", " ", r.desc, flags=re.I).split())
+
+
 def score(st):
     return {"ok": 2, "unchecked": 1, "mismatch": 0}[st.status], len(st.rows)
 
@@ -338,6 +380,9 @@ def read_grid(doc, grid, layouts, kind=None, known=None):
     if st.kind == "card" and "total_due" not in (known or {}) and st.opening is not None:  # a bill can print "total due" beside other figures too
         got = st.opening - sum(r.amount for r in st.rows)
         st.total_due = next((v for v in _totals(doc.text) if abs(got - v) < 100), st.total_due)
+        if st.total_due is not None and abs(got - st.total_due) >= 100:
+            _refunds(st, doc.text, got - st.total_due)
+    _fees(st, doc.text)
     one_column = any(r.hint is None and r.amount > 0 for r in st.rows) and st.kind != "card"
     if one_column and any(r.balance is not None for r in st.rows):
         _signs(st)

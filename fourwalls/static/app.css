@@ -71,3 +71,5 @@ input[type=radio]{display:inline-block;width:20px;height:20px;min-height:0;margi
 @media(max-width:820px){.mapper{grid-template-columns:minmax(0,1fr)}.mapper .picks{max-height:42vh;top:0;z-index:2}}
 .fix{margin:0 0 20px}.fix p{margin:0}
 .beside{display:inline-block}.fixes td{padding:6px}.fixes input:not([type=checkbox]){margin:0;min-height:36px;padding:5px 8px;min-width:112px}.fixes .wrap{min-width:280px}.fixes .off td{background:var(--warn-bg)}
+button:disabled{opacity:.5;cursor:default}
+.files .wrap{min-width:130px}.files th,.files td{padding-left:8px;padding-right:8px}

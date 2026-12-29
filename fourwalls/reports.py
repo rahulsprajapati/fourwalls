@@ -29,10 +29,12 @@ def view(*chosen):
 
 
 def counted(*chosen):
-    """The same rows for adding up, with the charge inside an income tax payment as a row of its own."""
+    """The same rows for adding up, with the charges inside a payment as rows of their own: what a card took for an income tax payment, and a forex fee with its GST."""
     cols = "id, date, account_id, acct_type, owner, root, owner_name, bank, last4, msg_id, biz_pct, biz_ok"
-    return (f"(SELECT {cols}, kind, category, amount+tax_fee AS amount FROM {view(*chosen)} UNION ALL "
-            f"SELECT {cols}, 'charge', CASE acct_type WHEN 'card' THEN 'Card fee' ELSE 'Bank fee' END, -tax_fee FROM {view(*chosen)} WHERE tax_fee>0)")
+    return (f"(SELECT {cols}, kind, category, amount+tax_fee+(tax_fee=0)*(markup+markup_gst) AS amount FROM {view(*chosen)} UNION ALL "
+            f"SELECT {cols}, 'charge', CASE acct_type WHEN 'card' THEN 'Card fee' ELSE 'Bank fee' END, -tax_fee FROM {view(*chosen)} WHERE tax_fee>0 UNION ALL "
+            f"SELECT {cols}, 'charge', 'Forex markup', -markup FROM {view(*chosen)} WHERE markup>0 AND tax_fee=0 UNION ALL "
+            f"SELECT {cols}, 'charge', 'GST on charges', -markup_gst FROM {view(*chosen)} WHERE markup_gst>0 AND tax_fee=0)")
 
 
 def summary(c, start, end, owner=None, account=None):
@@ -187,17 +189,19 @@ def charges(c, start, end):
 
 
 def forex(c, start, end):
-    """Foreign card spending with its markup. Fees on the same card and day are shared out by amount."""
-    rows = [dict(r) for r in c.execute("SELECT * FROM v WHERE fx_cur IS NOT NULL AND amount<0 AND kind='expense' AND date BETWEEN ? AND ? ORDER BY date", (start, end))]
+    """Foreign card spending with its markup: the one printed under the purchase and inside its amount, or else the fees on the same card and day, shared out by amount."""
+    rows = [dict(r) for r in c.execute("SELECT * FROM v WHERE (fx_cur IS NOT NULL OR markup>0) AND amount<0 AND kind='expense' AND date BETWEEN ? AND ? ORDER BY date", (start, end))]
+    apart = [r for r in rows if not r["markup"]]
     for r in rows:
-        same = sum(-x["amount"] for x in rows if x["account_id"] == r["account_id"] and x["date"] == r["date"])
-        fee = lambda cat: -c.execute("SELECT COALESCE(SUM(amount),0) FROM v WHERE account_id=? AND date=? AND kind='charge' AND category=?", (r["account_id"], r["date"], cat)).fetchone()[0]
-        share = -r["amount"] / same if same else 0
-        r["markup"], r["gst"] = round(fee("Forex markup") * share), round(fee("GST on charges") * share)
-        r["total"] = -r["amount"] + r["markup"] + r["gst"]
-        r["rate"] = -r["amount"] / r["fx_amt"] if r["fx_amt"] else None
+        r["gst"], price = r["markup_gst"], -r["amount"] - r["markup"] - r["markup_gst"]
+        if r in apart:
+            same = sum(-x["amount"] for x in apart if x["account_id"] == r["account_id"] and x["date"] == r["date"])
+            fee = lambda cat: -c.execute("SELECT COALESCE(SUM(amount),0) FROM v WHERE account_id=? AND date=? AND kind='charge' AND category=?", (r["account_id"], r["date"], cat)).fetchone()[0]
+            r["markup"], r["gst"] = (round(fee(cat) * price / same) for cat in ("Forex markup", "GST on charges"))
+        r["total"] = price + r["markup"] + r["gst"]
+        r["rate"] = price / r["fx_amt"] if r["fx_amt"] else None
         r["true_rate"] = r["total"] / r["fx_amt"] if r["fx_amt"] else None
-        r["cost_pct"] = 100 * (r["markup"] + r["gst"]) / -r["amount"]
+        r["cost_pct"] = 100 * (r["markup"] + r["gst"]) / price
     return rows
 
 

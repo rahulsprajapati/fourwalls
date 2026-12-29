@@ -29,7 +29,7 @@ TYPES = {"savings": "Savings", "current": "Current", "card": "Credit card", "cas
 
 # What a paired device may open. A person's device gets only this list; every other page is refused.
 PERSON = {"GET": r"/|/import|/import/[0-9a-f]+(/map|/page/\d+)?|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+|/statements/\d+",
-          "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|empty|map|save|discard)|/statements/\d+(/undo)?|/cash|/cash/count|/cash/\d+/delete"}
+          "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|empty|map|save|discard)|/statements/(undo|\d+(/undo)?)|/cash|/cash/count|/cash/\d+/delete"}
 # Never from another device, not even an admin's
 MAC_ONLY = r"/((setup|unlock|restore|backup|settings|devices)(/.*)?|messages/(build|show|on|off|fetch|forget))"
 BUDGET = ledger.CATEGORIES[:ledger.CATEGORIES.index("Salary")]  # the ones money is spent on
@@ -692,6 +692,15 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     async def discard(request: Request, key: str):
         if key in waiting(request.state.only):
             del pending[key]
+        return go("/import")
+
+    @app.post("/statements/undo")  # before /statements/{sid}, which would take "undo" for a number
+    async def undo_many(request: Request, id: list[int] = Form([])):
+        if not id:
+            raise ValueError("Tick the files to undo first.")
+        for sid in id:
+            own(request.state.only, "statements", sid)
+        ledger.undo(store.c, *dict.fromkeys(id))
         return go("/import")
 
     @app.get("/statements/{sid}")

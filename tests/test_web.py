@@ -270,3 +270,16 @@ def test_reset_needs_the_word_and_the_passphrase(ready, tmp_path):
     assert [p.name for p in s.folder.iterdir()] == ["notes.txt"] and backup.exists()
     ready.post("/setup", data={"passphrase": "another passphrase", "again": "another passphrase"})
     assert s.c.execute("SELECT count(*) FROM tx").fetchone()[0] == 0
+
+
+def test_undo_several_files(ready):
+    add(ready, "01_hdfc_savings.pdf")
+    who = ready.app_store.c.execute("SELECT id FROM entities").fetchone()[0]
+    add(ready, "04_kotak_savings.csv", bank="Kotak", last4="2468", owner=who)
+    add(ready, "03_hdfc_credit_card.pdf", kind="card", last4="9876", owner=who)
+    left = lambda: [r[0] for r in ready.app_store.c.execute("SELECT id FROM statements ORDER BY id")]
+    assert left() == [1, 2, 3] and ready.get("/import").text.count('form="undo"') == 3
+    assert ready.post("/statements/undo").status_code == 400
+    assert ready.post("/statements/undo", data={"id": [1, 99]}).status_code == 400 and left() == [1, 2, 3]  # all or nothing
+    assert ready.post("/statements/undo", data={"id": [1, 3, 3]}).status_code == 200 and left() == [2]
+    assert {r[0] for r in ready.app_store.c.execute("SELECT DISTINCT statement_id FROM tx WHERE statement_id IS NOT NULL")} == {2}

@@ -157,6 +157,56 @@ def test_bill_without_years_or_credit_marks(ready):  # noqa: F811
     assert parse(readers.read(onecard("900.00"), "x.pdf")).status == "mismatch"  # a wrong total is still caught
 
 
+def fees(ready, page=1):  # noqa: F811
+    head = [(42, 246, "Date"), (83, 246, "Merchant Name"), (380, 246, "Type"), (480, 246, "Points"), (560, 246, "Amount")]
+    one = [(80, 60, "BOBCARD One Credit Card Statement \\(15 Dec 2026 - 14 Jan 2027\\)"), (234, 100, "Opening Balance"), (590, 100, "0.00"), (229, 180, "Total Amount Due"), (590, 180, "1,600.00"), *head,
+           (83, 290, "SEASIDE HOTEL"), (42, 300, "20 Dec"), (83, 300, "Forex Fee = 10.00"), (261, 300, "Travel"), (480, 300, "7.00"), (560, 300, "1,000.00")]
+    gst = [(83, 310, "GST @ 18% = 1.80"), (560, 322, "162,000.00")]
+    two = [(42, 400, "05 Jan"), (83, 400, "BOOKSHOP"), (261, 400, "Shopping"), (480, 400, "2.00"), (560, 400, "600.00")]
+    return pdf([one + gst + two] if page == 1 else [one, head + gst + two])
+
+
+@pytest.mark.parametrize("page", [1, 2])
+def test_forex_fee_inside_the_amount(ready, page):  # noqa: F811
+    from fourwalls import reports
+    raw = fees(ready, page)
+    doc = readers.read(raw, "x.pdf")
+    for s in (template.fuller(doc, parse(doc)), template.read(doc, ONE)):
+        assert s.status == "ok" and [(r.amount, r.markup, r.markup_gst) for r in s.rows] == [(-100000, 1000, 180), (-60000, 0, 0)]
+        assert "SEASIDE HOTEL" in s.rows[0].desc and "Fee" not in s.rows[0].desc and "GST" not in s.rows[0].desc
+    path = upload(ready, "x.pdf", raw)
+    assert ready.post(path + "/save", data={"bank": "OneCard", "kind": "card", "last4": "1", "owner": "new", "new_name": "Rohan", "new_kind": "person"}).status_code == 200
+    c, year = ready.app_store.c, ("2026-04-01", "2027-03-31")
+    assert {r["category"]: r["total"] for r in reports.charges(c, *year)} == {"Forex markup": 1000, "GST on charges": 180}
+    cats, s = dict(reports.spending(c, *year, "month")[1]), reports.summary(c, *year)
+    assert cats["Travel"] == 98820 and sum(cats.values()) == s["spent"] == s["money_out"] == 160000 and s["charges"] == 1180
+    f = reports.forex(c, *year)
+    assert [(r["markup"], r["gst"], r["total"], round(r["cost_pct"], 2)) for r in f] == [(1000, 180, 100000, 1.19)]
+    tid = f[0]["id"]
+    assert "Includes forex fee ₹10, GST ₹1.80" in ready.get("/transactions?m=all").text
+    assert "₹988.20 for the purchase, ₹10 forex fee and ₹1.80 GST" in ready.get(f"/tx/{tid}").text
+    assert "Not known" in ready.get("/charges?m=all").text
+    # A corrected amount that cannot hold the fee drops it
+    from fourwalls import ledger
+    rows = {r["id"]: {k: r[k] for k in ("date", "descr", "amount", "balance")} for r in ledger.statement_rows(c, 1)}
+    rows[tid]["amount"] = 100000
+    ledger.fix(c, 1, rows, set(), [], 0, 160000)
+    assert reports.charges(c, *year) == []
+
+
+def test_refund_told_only_by_its_points():
+    def bill(total):
+        return pdf([[(80, 60, "BOBCARD One Credit Card Statement \\(15 Dec 2026 - 14 Jan 2027\\)"), (234, 100, "Opening Balance"), (590, 100, "0.00"), (229, 180, "Total Amount Due"), (590, 180, total),
+                     (42, 246, "Date"), (83, 246, "Merchant Name"), (480, 246, "Points"), (560, 246, "Amount"),
+                     (42, 300, "20 Dec"), (83, 300, "BOOKSHOP"), (480, 300, "7.00"), (560, 300, "700.00"),
+                     (42, 340, "05 Jan"), (83, 340, "BOOKSHOP"), (480, 340, "-2.00"), (560, 340, "200.00")]])
+    doc = readers.read(bill("500.00"), "x.pdf")
+    for st in (parse(doc), template.read(doc, ONE)):
+        assert (st.status, [r.amount for r in st.rows]) == ("ok", [-70000, 20000]), st.problem
+    st = parse(readers.read(bill("650.00"), "x.pdf"))  # it does not explain this total, so nothing is guessed
+    assert (st.status, [r.amount for r in st.rows]) == ("mismatch", [-70000, -20000])
+
+
 @pytest.mark.parametrize("name", ["01_hdfc_savings.pdf", "03_hdfc_credit_card.pdf", "05_kotak_credit_card.pdf", "09_bob_onecard.pdf", "10_scapia_visa_rupay.pdf", "14_icici_huf_savings.pdf", "17_kotak_savings.pdf"])
 def test_fuller_leaves_complete_descriptions_alone(name):
     doc = readers.read((S / name).read_bytes(), name)

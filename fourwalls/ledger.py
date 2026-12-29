@@ -225,8 +225,8 @@ def save(c, st, entity, digest):
         dup = same.pop(0) if same else None
         hidden += dup is not None
         cur, amt = foreign(r.desc)
-        c.execute("INSERT INTO tx(account_id,statement_id,date,amount,descr,ref,balance,kind,category,dup_of,fx_cur,fx_amt) VALUES(?,?,?,?,?,?,?,'expense','Other',?,?,?)",
-                  (acc, sid, row["date"], r.amount, r.desc, r.ref, r.balance, dup, cur, amt))
+        c.execute("INSERT INTO tx(account_id,statement_id,date,amount,descr,ref,balance,kind,category,dup_of,fx_cur,fx_amt,markup,markup_gst) VALUES(?,?,?,?,?,?,?,'expense','Other',?,?,?,?,?)",
+                  (acc, sid, row["date"], r.amount, r.desc, r.ref, r.balance, dup, cur, amt, r.markup, r.markup_gst))
     refresh(c)
     c.commit()
     return len(st.rows) - hidden, hidden
@@ -318,6 +318,8 @@ def _change(c, t, new):
     turned = (new["amount"] < 0) != (t["amount"] < 0)  # money in instead of out, so what it was marked as cannot be right
     c.execute("UPDATE tx SET date=?, amount=?, descr=?, balance=?, fx_cur=?, fx_amt=?, src=CASE WHEN ? THEN 'auto' ELSE src END WHERE id=? OR dup_of=?",
               (new["date"], new["amount"], new["descr"], new["balance"], cur, amt, turned, tid, tid))
+    if new["amount"] >= -(t["markup"] + t["markup_gst"]):  # the fees can no longer be inside it
+        c.execute("UPDATE tx SET markup=0, markup_gst=0 WHERE id=? OR dup_of=?", (tid, tid))
     c.execute("UPDATE tx SET date=?, amount=? WHERE src='mirror' AND pair=?", (new["date"], -new["amount"], tid))
     return tid
 
@@ -391,16 +393,17 @@ def fix(c, sid, changes, drop, added, opening, closing):
     c.commit()
 
 
-def undo(c, sid):
-    """Removes a statement. Where another statement covers the same rows, its copies take over with any edits made."""
-    if not c.execute("SELECT 1 FROM statements WHERE id=?", (sid,)).fetchone():
-        raise ValueError("That import no longer exists.")
-    for t in c.execute("SELECT * FROM tx WHERE statement_id=? AND dup_of IS NULL", (sid,)).fetchall():
-        _hand_over(c, t)
-    c.execute("UPDATE tx SET pair=NULL WHERE pair IN (SELECT id FROM tx WHERE statement_id=?) AND src<>'mirror'", (sid,))
-    c.execute("DELETE FROM tx WHERE statement_id=?", (sid,))
-    c.execute("DELETE FROM deel WHERE statement_id=?", (sid,))
-    c.execute("DELETE FROM statements WHERE id=?", (sid,))
+def undo(c, *sids):
+    """Removes statements. Where another statement covers the same rows, its copies take over with any edits made."""
+    for sid in sids:
+        if not c.execute("SELECT 1 FROM statements WHERE id=?", (sid,)).fetchone():
+            raise ValueError("That import no longer exists.")
+        for t in c.execute("SELECT * FROM tx WHERE statement_id=? AND dup_of IS NULL", (sid,)).fetchall():
+            _hand_over(c, t)
+        c.execute("UPDATE tx SET pair=NULL WHERE pair IN (SELECT id FROM tx WHERE statement_id=?) AND src<>'mirror'", (sid,))
+        c.execute("DELETE FROM tx WHERE statement_id=?", (sid,))
+        c.execute("DELETE FROM deel WHERE statement_id=?", (sid,))
+        c.execute("DELETE FROM statements WHERE id=?", (sid,))
     c.execute("DELETE FROM accounts WHERE type<>'cash' AND cash_limit IS NULL AND id NOT IN (SELECT account_id FROM tx) AND id NOT IN (SELECT account_id FROM statements)")
     refresh(c)
     c.commit()
