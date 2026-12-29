@@ -152,6 +152,8 @@ class Statement:
     template: dict | None = None  # the user's own template, if one was used
 
 
+# A tax row under the fee it belongs to, printed without a date of its own. "GST @ 18% = 6.30" is a note, not a row
+UNDATED_TAX = re.compile(r"\s*(?:[ICSU]|UT)?GST\b(?!.*=)", re.I)
 PAID = re.compile(r"\brepayments?\b|\bpayment received\b|\brefunds?\b", re.I)
 
 
@@ -167,6 +169,8 @@ def _rows(grid, layouts, card, until=None):
             continue
         get = lambda k: r[roles[k]].strip() if k in roles and roles[k] < len(r) else ""
         day, extra = parse_date(get("date"), until)
+        if not day and last and UNDATED_TAX.match(f"{get('date')} {get('desc')}") and any(to_paise(get(k))[0] for k in ("debit", "credit", "amount")):
+            day, extra = last.date, get("date")
         if not day:
             others = [c for i, c in enumerate(r) if i != roles["desc"] and c.strip() and not (i == roles["date"] and TIME_RE.fullmatch(c.strip()))]
             more = get("desc")
@@ -235,6 +239,19 @@ def _totals(text):
     return [v for m in re.finditer(TOTAL, text, re.I) if (v := to_paise(m[1])[0]) is not None]
 
 
+def _summary(text):
+    """(previous balance, total) from a card summary printed as one row of names and one of amounts, when it adds up:
+    previous - credits + purchases + fees = total. Or None."""
+    lines = text.splitlines()
+    for i, l in enumerate(lines):
+        near = lines[max(0, i - 3):i + 7]
+        if re.search("previous balance", l, re.I) and re.search("total outstanding", " ".join(near), re.I):
+            for x in near:
+                v = [(-1 if cr else 1) * to_paise(n)[0] for n, cr in re.findall(r"(\d[\d,]*\.\d{2})(\s*CR\b)?", x, re.I)]
+                if len(v) == 5 and abs(v[0] - v[1] + v[2] + v[3] - v[4]) < 100:  # the total can be rounded to whole rupees
+                    return v[0], v[4]
+
+
 def _facts(st, doc, kind=None):
     lines = [l.strip() for l in doc.text.splitlines()]
     head = []
@@ -271,6 +288,8 @@ def _facts(st, doc, kind=None):
         st.start, st.end = parse_date(m[1])[0], parse_date(m[2])[0]
     if st.kind == "card":
         st.total_due = to_paise(_find(TOTAL, t))[0]
+        if found := _summary(t):
+            st.opening, st.total_due = found
         st.min_due = to_paise(_find(rf"min(?:imum)?\s*(?:amount|payment)?\s*due\s*[:,-]*\s*{NUM}", t))[0]
         st.due_date = parse_date(_find(rf"due\s*date[\s\S]{{0,40}}?(?<!\d){ANYDATE}", t))[0]
         # The period in the heading comes first: a later page can hold a worked example with its own dates

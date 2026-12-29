@@ -1,7 +1,7 @@
 """Reads a PDF from places the user pointed at on its pages. Positions are fractions of the page, so page size does not matter."""
 import re
 
-from .parse import ANYDATE, TIME_RE, Statement, _facts, empty, parse_date, read_grid, score, signature, to_paise
+from .parse import UNDATED_TAX, ANYDATE, TIME_RE, Statement, _facts, empty, parse_date, read_grid, score, signature, to_paise
 from .readers import _lines
 
 FIELDS = {"holder": "Account holder's name", "number": "Account or card number", "period": "Statement dates", "opening": "Opening or previous balance", "closing": "Closing balance",
@@ -62,6 +62,10 @@ def _grid(doc, columns, card=False, until=None):
             if not day and row[date] and following and re.fullmatch(r"(19|20)?\d\d", following[date]) and (day := _date(row[date] + " " + following[date])):
                 row, skip = [" ".join(x for x in pair if x) for pair in zip(row, following)], True  # the year was on the next line
             extra = [i for i, r in enumerate(roles) if row[i] and r not in ("date", "desc")]
+            paid = lambda cells: any(roles[i] in MONEY and to_paise(x)[0] is not None for i, x in enumerate(cells))
+            words = f"{row[date]} {row[desc]}".strip()
+            if not day and now and UNDATED_TAX.match(words) and paid(row) and paid(now["cells"]):
+                day, row[desc] = parse_date(now["cells"][date])[0], words
             if day:
                 new = {"paid": "repayment" in letters or "refund" in letters, "mid": mid, "cells": [day.isoformat() if i == date else x for i, x in enumerate(row)], "above": [], "below": [], "tail": []}
                 if now:

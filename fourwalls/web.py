@@ -28,12 +28,13 @@ TYPES = {"savings": "Savings", "current": "Current", "card": "Credit card", "cas
 
 
 # What a paired device may open. A person's device gets only this list; every other page is refused.
-PERSON = {"GET": r"/|/import|/import/[0-9a-f]+(/map|/page/\d+)?|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+|/statements/\d+",
+PERSON = {"GET": r"/|/import|/import/([0-9a-f]+(/map|/page/\d+)?|reading)|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+|/statements/\d+",
           "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|empty|map|save|discard)|/statements/(undo|\d+(/undo)?)|/cash|/cash/count|/cash/\d+/delete"}
 # Never from another device, not even an admin's
 MAC_ONLY = r"/((setup|unlock|restore|backup|settings|devices)(/.*)?|messages/(build|show|on|off|fetch|forget))"
 BUDGET = ledger.CATEGORIES[:ledger.CATEGORIES.index("Salary")]  # the ones money is spent on
 MAX_UPLOAD = 100 * 1024 * 1024
+MAX_WAITING = 40  # uploads held in memory until they are saved
 MAP_PAGES = 3  # shown for pointing at data; the columns then apply to every page
 
 
@@ -449,12 +450,14 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                 up.update(state="error", message="No transactions with dates were found in this file.")
 
     @app.get("/import")
-    async def imports(request: Request, saved: str = "", hidden: str = ""):
+    async def imports(request: Request, saved: str = "", hidden: str = "", account: str = "", check: str = ""):
         only = request.state.only
         done = store.c.execute("SELECT s.*, a.bank, a.type, a.last4, o.name AS owner_name, o.staff, (SELECT count(*) FROM tx WHERE statement_id=s.id) + (SELECT count(*) FROM deel WHERE statement_id=s.id) AS n "
                                "FROM statements s JOIN accounts a ON a.id=s.account_id JOIN entities e ON e.id=a.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) WHERE ? IN (0, o.id) ORDER BY s.id DESC", (only or 0,)).fetchall()
         mine = [] if only else [(r[0], json.loads(r[1])) for r in store.c.execute("SELECT signature, roles FROM layouts WHERE signature LIKE 'pdf:%' ORDER BY signature")]
-        return page(request, "import.html", pending=waiting(only), done=done, saved=number(saved), hidden=number(hidden), templates=mine)
+        kept = {s["account_id"]: s for s in done}
+        shown = [s for s in done if number(account) in (None, s["account_id"]) and check in ("", s["status"])]
+        return page(request, "import.html", pending=waiting(only), done=shown, n_done=len(done), accounts=sorted(kept.values(), key=lambda s: (s["owner_name"], s["bank"], s["last4"])), account=number(account), check=check, saved=number(saved), hidden=number(hidden), templates=mine)
 
     @app.post("/templates/delete")
     async def forget_template(key: str = Form()):
@@ -464,21 +467,34 @@ def create_app(folder, token=None, port=8484, lan_port=None):
 
     @app.post("/import")
     async def upload(request: Request, files: list[UploadFile]):
-        last = None
+        files, last = [f for f in files if f.filename], None
+        if len(files) > MAX_WAITING:
+            raise ValueError(f"Choose up to {MAX_WAITING} files at a time.")
         for f in files:
             raw = await f.read(readers.MAX_BYTES + 1)
-            if not f.filename:
-                continue
             up = {"raw": raw, "name": Path(f.filename).name[:120], "digest": hashlib.sha256(raw).hexdigest(), "st": None, "by": request.state.only}
             if store.c.execute("SELECT 1 FROM statements WHERE hash=? UNION SELECT 1 FROM invest_files WHERE hash=?", (up["digest"],) * 2).fetchone():
                 up.update(state="error", message="This exact file has already been imported.")
+            elif len(files) > 1:
+                up["state"] = "reading"  # one at a time by the page below, which shows how far it is
             else:
                 look(up)
             last = secrets.token_hex(8)
             pending[last] = up
-            while len(pending) > 40:
+            while len(pending) > MAX_WAITING:
                 pending.pop(next(iter(pending)))
-        return go(f"/import/{last}") if len(files) == 1 and last else go("/import")
+        return go(f"/import/{last}") if len(files) == 1 else go("/import/reading")
+
+    @app.get("/import/reading")  # before /import/{key}
+    async def reading(request: Request, of: str = "", next: str = ""):
+        """Each visit reads one file and shows how many are done; the page then asks for the next by itself."""
+        left = [up for up in waiting(request.state.only).values() if up["state"] == "reading"]
+        of = max(number(of) or 0, len(left))
+        if next and left:
+            up = left.pop(0)
+            up.update(state="error", message="This file could not be read.")  # stays if reading it fails, so the rest can go on
+            look(up)
+        return page(request, "reading.html", n=of - len(left), of=of, file=left[0]["name"]) if left else go("/import")
 
     def held(request, key):
         if key not in waiting(request.state.only):
@@ -488,6 +504,8 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     @app.get("/import/{key}")
     async def review(request: Request, key: str):
         up, c = held(request, key), store.c
+        if up["state"] == "reading":
+            return go("/import/reading")
         data = dict(key=key, up=up, owners=lists(up["by"], up["state"] == "ready")["owners"], roles=ROLE_LABELS)
         if up["state"] == "columns":
             grid = max(up["doc"].candidates, key=lambda g: sum(any(parse_date(x)[0] for x in r) for r in g))

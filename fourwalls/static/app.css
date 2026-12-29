@@ -73,3 +73,4 @@ input[type=radio]{display:inline-block;width:20px;height:20px;min-height:0;margi
 .beside{display:inline-block}.fixes td{padding:6px}.fixes input:not([type=checkbox]){margin:0;min-height:36px;padding:5px 8px;min-width:112px}.fixes .wrap{min-width:280px}.fixes .off td{background:var(--warn-bg)}
 button:disabled{opacity:.5;cursor:default}
 .files .wrap{min-width:130px}.files th,.files td{padding-left:8px;padding-right:8px}
+progress{display:block;width:100%;max-width:560px;height:18px;accent-color:var(--blue)}.drop progress{margin:0 auto}

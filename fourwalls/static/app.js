@@ -13,6 +13,11 @@ document.querySelectorAll('[data-drop]').forEach(d => {
   ['dragover', 'dragleave', 'drop'].forEach(n => d.addEventListener(n, e => { e.preventDefault(); d.classList.toggle('on', n === 'dragover'); }));
   d.addEventListener('drop', e => { if (e.dataTransfer.files.length) { input.files = e.dataTransfer.files; d.requestSubmit(); } });
 });
+document.querySelectorAll('[data-busy]').forEach(box => {
+  const f = box.closest('form'), button = f.querySelector('button');
+  f.addEventListener('submit', () => { const n = f.querySelector('input[type=file]').files.length; box.querySelector('p').textContent = n === 1 ? 'Reading your file' : `Adding ${n} files`; box.hidden = false; button.hidden = true; });
+  addEventListener('pageshow', () => { box.hidden = true; button.hidden = false; });
+});
 const tip = document.getElementById('tip');
 document.querySelectorAll('[data-tip]').forEach(g => {
   const show = () => { const r = g.getBoundingClientRect(); tip.textContent = g.dataset.tip; tip.hidden = false;

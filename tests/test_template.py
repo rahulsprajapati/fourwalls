@@ -157,6 +157,25 @@ def test_bill_without_years_or_credit_marks(ready):  # noqa: F811
     assert parse(readers.read(onecard("900.00"), "x.pdf")).status == "mismatch"  # a wrong total is still caught
 
 
+def test_sbi_fee_with_an_undated_tax_row(ready):  # noqa: F811
+    from fourwalls import reports
+    def fee_bill(last="118.00"):
+        return pdf([[(40, 40, "SBI Card Monthly Statement"), (320, 98, "*Total Amount Due \\( ` \\)"), (340, 116, last), (60, 306, "Previous Balance"), (150, 306, "Payments"), (240, 306, "Purchases"), (320, 306, "Fee, Taxes"), (400, 306, "Total Outstanding"),
+                     *((x, 336, v) for x, v in zip((60, 150, 240, 320, 400), ("50.00", "50.00", "0.00", "117.82", last))),
+                     (35, 435, "Date"), (179, 435, "Transaction Details"), (371, 435, "Amount"), (157, 445, "for Statement Period: 19 Mar 26 to 18 Apr 26"),
+                     (26, 462, "02 Apr 26"), (71, 462, "PAYMENT RECEIVED"), (381, 462, "50.00 C"),
+                     (26, 474, "18 Apr 26"), (71, 474, "ANNUAL FEE \\(EXCL TAX 17.97\\)"), (381, 474, "99.85 D"), (71, 486, "IGST DB @ 18.00%"), (385, 486, "17.97 D")]])
+    doc = readers.read(fee_bill(), "x.pdf")
+    mine = {**CARD, "columns": {"date": [20 / W, 68 / W], "desc": [69 / W, 300 / W], "amount": [370 / W, 430 / W]}}
+    for s in (template.fuller(doc, parse(doc)), template.read(doc, mine)):
+        assert (s.status, s.opening, s.total_due) == ("ok", 5000, 11800), s.problem
+        assert [(r.date.isoformat(), r.amount) for r in s.rows] == [("2026-04-02", 5000), ("2026-04-18", -9985), ("2026-04-18", -1797)]
+        assert "IGST DB @ 18.00%" in s.rows[2].desc and "IGST" not in s.rows[1].desc
+    assert parse(readers.read(fee_bill("900.00"), "x.pdf")).status != "ok"
+    ready.post(upload(ready, "x.pdf", fee_bill()) + "/save", data={"bank": "SBI", "kind": "card", "last4": "1", "owner": "new", "new_name": "Rohan", "new_kind": "person"})
+    assert {r["category"]: r["total"] for r in reports.charges(ready.app_store.c, "2026-04-01", "2027-03-31")} == {"Card fee": 9985, "GST on charges": 1797}
+
+
 def fees(ready, page=1):  # noqa: F811
     head = [(42, 246, "Date"), (83, 246, "Merchant Name"), (380, 246, "Type"), (480, 246, "Points"), (560, 246, "Amount")]
     one = [(80, 60, "BOBCARD One Credit Card Statement \\(15 Dec 2026 - 14 Jan 2027\\)"), (234, 100, "Opening Balance"), (590, 100, "0.00"), (229, 180, "Total Amount Due"), (590, 180, "1,600.00"), *head,

@@ -91,7 +91,7 @@ def test_mismatch_needs_a_tick(ready):
     assert ready.post(path + "/save", data={**form, "accept": "on"}).status_code == 200
     assert "not fully checked" in ready.get("/attention").text
     done = ready.get("/import").text
-    assert "Does not add up<small>The balance does not add up at" in done and "No balance to check" not in done
+    assert "Does not add up<small>The balance does not add up at" in done and "No balance to check<small>" not in done
     raw = b"Date,Narration,Debit,Credit\n01/11/2026,TEA,20.00,\n"
     path = upload(ready, "plain.csv", raw)
     assert ready.post(path + "/save", data={**form, "last4": "1111", "accept": "on"}).status_code == 200
@@ -283,3 +283,30 @@ def test_undo_several_files(ready):
     assert ready.post("/statements/undo", data={"id": [1, 99]}).status_code == 400 and left() == [1, 2, 3]  # all or nothing
     assert ready.post("/statements/undo", data={"id": [1, 3, 3]}).status_code == 200 and left() == [2]
     assert {r[0] for r in ready.app_store.c.execute("SELECT DISTINCT statement_id FROM tx WHERE statement_id IS NOT NULL")} == {2}
+
+
+def test_several_files_show_progress(ready):
+    names = ["01_hdfc_savings.pdf", "04_kotak_savings.csv", "06_sbi_savings.xls"]
+    r = ready.post("/import", files=[("files", (n, (S / n).read_bytes())) for n in names])
+    assert r.url.path == "/import/reading" and "File 1 of 3: 01_hdfc" in r.text and 'value="0" max="3"' in r.text
+    key = next(iter(ready.pending))
+    assert ready.get(f"/import/{key}").url.path == "/import/reading"  # not ready to check yet
+    step = re.search(r"url=(\S+?)\"", r.text)[1].replace("&amp;", "&")
+    for n in (2, 3):
+        r = ready.get("/import/reading?of=3&next=1" if n == 2 else step)
+        assert f"File {n} of 3: {names[n - 1]}" in r.text and f'value="{n - 1}" max="3"' in r.text
+    r = ready.get("/import/reading?of=3&next=1")
+    assert r.url.path == "/import" and r.text.count("Ready to check") == 3
+    r = ready.post("/import", files=[("files", (f"{n}.csv", b"x")) for n in range(41)])
+    assert r.status_code == 400 and "up to 40" in r.text and len(ready.pending) == 3
+
+
+def test_filter_imported_files(ready):
+    add(ready, "01_hdfc_savings.pdf")
+    path = upload(ready, "plain.csv", b"Date,Narration,Debit,Credit\n01/11/2026,TEA,20.00,\n")
+    ready.post(path + "/save", data={"bank": "SBI", "kind": "savings", "last4": "1", "owner": "new", "new_name": "Asha", "new_kind": "person", "accept": "on"})
+    other = ready.app_store.c.execute("SELECT id FROM accounts WHERE bank='SBI'").fetchone()[0]
+    for q, hdfc, sbi in (("", 1, 1), ("?account=1", 1, 0), (f"?account={other}", 0, 1), ("?check=ok", 1, 0), ("?check=unchecked", 0, 1), ("?check=mismatch", 0, 0), ("?account=1&check=unchecked", 0, 0), ("?account=x", 1, 1)):
+        t = ready.get("/import" + q).text
+        assert ("<td class=\"wrap\">01_hdfc_savings.pdf" in t, "<td class=\"wrap\">plain.csv" in t) == (hdfc, sbi), q
+    assert "0 of 2 files" in ready.get("/import?check=mismatch").text

@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Fourwalls{% endblock %}</title>
 <link rel="icon" href="/static/logo.svg"><link rel="apple-touch-icon" href="/static/icon.png"><meta name="apple-mobile-web-app-title" content="Fourwalls"><meta name="mobile-web-app-capable" content="yes"><meta name="theme-color" content="#C8162B"><link rel="stylesheet" href="/static/app.css">
-<script src="/static/app.js" defer></script>
+<script src="/static/app.js" defer></script>{% block head %}{% endblock %}
 </head>
 <body class="{% block body %}{% endblock %}">
 {% block shell %}{% import "ui.html" as ui %}
