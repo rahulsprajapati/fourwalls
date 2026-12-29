@@ -56,6 +56,12 @@ Off by default. Fourwalls can read bank SMS from the Messages app on this Mac, s
 
 The reader's whole code is `fourwalls/reader/main.swift`. It has no network access, cannot write files, and passes on only messages from business senders you chose. One-time passwords and personal chats are left out. To stop, turn it off in Fourwalls and remove the access in System Settings.
 
+## Category suggestions
+
+Payments that no rule recognises are left in "Other". Open Transactions and choose "Suggest categories". Fourwalls first looks at how you sorted similar payments, then asks the AI model built into macOS. Nothing is saved until you tick it, and what you save is used for the next suggestions.
+
+This needs macOS 26 or later with Apple Intelligence turned on, and Apple's Command Line Tools. The model runs on this Mac: `fourwalls/reader/suggest.swift` uses only the on-device model and is started with its network access blocked. It gets the name of the payee and a few of your similar past choices, never amounts, dates or account numbers. It never adds up money.
+
 ## Phones and other devices
 
 Off by default. In Fourwalls, open "Phones and devices", approve your home network and make a code for each device. A device can see everything, or only one person's accounts and cash.

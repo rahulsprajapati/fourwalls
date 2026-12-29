@@ -7,6 +7,7 @@ __pycache__/
 demo-data/
 Fourwalls.app/
 Fourwalls Messages.app/
+.build/
 
 # Private data, wherever it is saved
 *.db

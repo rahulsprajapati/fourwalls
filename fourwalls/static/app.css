@@ -74,3 +74,4 @@ input[type=radio]{display:inline-block;width:20px;height:20px;min-height:0;margi
 button:disabled{opacity:.5;cursor:default}
 .files .wrap{min-width:130px}.files th,.files td{padding-left:8px;padding-right:8px}
 progress{display:block;width:100%;max-width:560px;height:18px;accent-color:var(--blue)}.drop progress{margin:0 auto}
+.suggest-table select{min-width:190px}

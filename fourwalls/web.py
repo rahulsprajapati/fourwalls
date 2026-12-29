@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.formparsers import MultiPartParser
 
-from . import desktop, export, invest, ledger, messages, net, plan, readers, remind, reports, tax, template
+from . import desktop, export, invest, ledger, messages, net, plan, readers, remind, reports, suggest, tax, template
 from .db import MIN_PASSPHRASE, Store, WrongPassphrase
 from .parse import ROLE_LABELS, empty, is_investment, parse, parse_date, parse_deel, rupees, says_empty, signature, to_paise
 
@@ -101,6 +101,7 @@ class Keys:
 def create_app(folder, token=None, port=8484, lan_port=None):
     store, keys, token = Store(folder), Keys(folder), token or secrets.token_urlsafe(32)
     pending = {}  # uploads being reviewed; held in memory only
+    ideas = {}  # category suggestions waiting for a yes; held in memory only
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     lan_port, pairing = lan_port or port + 1, net.Pairing()
 
@@ -377,6 +378,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         except WrongPassphrase:
             raise ValueError("The passphrase does not open this backup, or the file is not a Fourwalls backup. Nothing was changed.")
         pending.clear()
+        ideas.clear()
         await sync_lan()
         if remember or keys.get("passphrase"):
             keys.set("passphrase", passphrase)
@@ -782,7 +784,42 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             args += [q, q]
         rows = store.c.execute(f"SELECT * FROM {reports.view(number(owner), number(account), only)} WHERE date BETWEEN ? AND ?{sql} ORDER BY date DESC, id DESC LIMIT 1000", [start, end, *args]).fetchall()
         return page(request, "transactions.html", rows=rows, m=month, offer=offer, **lists(only),
-                    f=dict(owner=number(owner), account=number(account), kind=kind, category=category, q=q))
+                    unsorted=0 if only else len(suggest.unsorted(store.c)), f=dict(owner=number(owner), account=number(account), kind=kind, category=category, q=q))
+
+    @app.get("/suggestions")
+    async def suggestions(request: Request, next: str = "", saved: str = ""):
+        """Each visit with `next` asks the AI about a few payees; the page then asks for more by itself."""
+        run = ideas.get("run")
+        if next and run and run["todo"]:
+            some, run["todo"] = run["todo"][:suggest.BATCH], run["todo"][suggest.BATCH:]
+            try:
+                for g, category in zip(some, await asyncio.to_thread(suggest.ask, some)):
+                    g["category"] = category
+            except ValueError as e:
+                run.update(todo=[], note=str(e))
+        n = len(suggest.unsorted(store.c)) if store.c else 0
+        return page(request, "suggestions.html", run=run, n=n, most=suggest.MOST, choices=suggest.CHOICES, saved=number(saved))
+
+    @app.post("/suggestions")
+    async def start_suggestions():
+        groups = suggest.unsorted(store.c)[:suggest.MOST]
+        todo = suggest.remember(groups, suggest.chosen(store.c))
+        ideas["run"] = {"rows": dict(enumerate(groups)), "todo": todo, "of": len(todo), "note": ""}
+        return go("/suggestions")
+
+    @app.post("/suggestions/save")
+    async def save_suggestions(request: Request):
+        form, run = await request.form(), ideas.get("run")
+        rows = [int(i) for i in form.getlist("pick") if i.isdecimal()]
+        if not run or any(i not in run["rows"] for i in rows):
+            raise ValueError("These suggestions are no longer open. Ask for them again.")
+        if not rows:
+            raise ValueError("Tick at least one payee to save.")
+        for i in rows:
+            suggest.accept(store.c, run["rows"][i]["ids"], form.get(f"cat_{i}", ""))
+        ledger.refresh(store.c)
+        store.c.commit()
+        return go(f"/suggestions?saved={sum(len(run['rows'].pop(i)['ids']) for i in set(rows))}")
 
     @app.get("/tx/{tid}")
     async def tx(request: Request, tid: int):
@@ -1075,6 +1112,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             await asyncio.sleep(1)
             raise ValueError("The passphrase is not right. Nothing was deleted.")
         pending.clear()
+        ideas.clear()
         pairing.now = None
         keys.forget()
         await sync_lan()
