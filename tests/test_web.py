@@ -113,6 +113,7 @@ def test_same_file_twice_and_investments(ready):
     assert "layout Fourwalls does not know" in ready.get(upload(ready, "x.csv", b"ISIN,Folio,NAV\nINE1,2,3\n")).text
     page = ready.get(upload(ready, "pnl.csv", b"P&L Statement for Equity\nSymbol,ISIN,Quantity,Buy Value,Sell Value,Realized P&L\nABC,INE000A01010,5,500,600,100\n")).text
     assert "You do not need it" in page and "does not know" not in page
+    assert "How to get your files from Zerodha" in ready.get("/import").text and "#zerodha" in ready.get("/investments").text
 
 
 def test_business_with_new_owner(ready):

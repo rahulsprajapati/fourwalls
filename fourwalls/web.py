@@ -492,7 +492,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             up.update(state="ready", st=template.best(doc, saved, template.fuller(doc, parse(doc, {**layouts, **up.get("roles", {})}))))
         elif is_investment(doc) and invest.is_profit_report(doc):
             up.update(state="error", message="This is a profit and loss file. You do not need it: Fourwalls works out profit and loss from your tradebook, which has the date of every buy and sell. "
-                      "Add the Zerodha tradebook for each year since you first bought shares, and your holdings file.")
+                      "Add the Zerodha tradebook for each year since you first bought shares, and your holdings file. The steps are on the Add statements page, under How to get your files from Zerodha.")
         elif is_investment(doc):
             up.update(state="error", message="This looks like an investment file in a layout Fourwalls does not know. It reads Zerodha holdings and tradebooks, and detailed mutual fund statements from CAMS or KFintech.")
         else:
