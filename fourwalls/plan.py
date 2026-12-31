@@ -112,6 +112,60 @@ def surprises(c, today=None):
     return out
 
 
+# ---------- a usual month ----------
+
+def _full_months(c, owner, today):
+    """(up to twelve finished months, newest last, and whether statements cover them for every account)"""
+    days = {}
+    for s in c.execute("SELECT s.account_id, s.start, s.end FROM statements s WHERE s.start IS NOT NULL AND s.end IS NOT NULL").fetchall():
+        a, b = date.fromisoformat(s["start"]), date.fromisoformat(s["end"])
+        days.setdefault(s["account_id"], set()).update((a + timedelta(days=i)).isoformat() for i in range((b - a).days + 1))
+    held = [days[a["id"]] for a in reports.accounts(c) if a["id"] in days and a["type"] != "deel" and (not owner or owner in (a["owner"], a["root"]))]
+    if not held:
+        return [], True
+    # Some statements only give the dates of their first and last payment, so a few days may be uncovered
+    gaps = lambda m, seen: sum(d not in seen for d in reports._periods(*reports.month_range(m), "day"))
+    months = [m for m in reports._periods(min(map(min, held)), max(map(max, held)), "month") if m < today.isoformat()[:7]]
+    whole = [m for m in months if all(gaps(m, x) <= 7 for x in held)]
+    if len(whole) >= 3 or whole and whole == months:
+        return whole[-12:], True
+    some = [m for m in months if any(gaps(m, x) <= 7 for x in held)]
+    return some[-12:], False
+
+
+def usual(c, owner=None, today=None):
+    """What an average month brings in and where it goes. Large payments that came once are kept apart. None before the first finished month."""
+    months, complete = _full_months(c, owner, today or date.today())
+    if not months:
+        return None
+    n, flow = len(months), reports.cashflow(c, months, owner)
+    average = lambda total: round(total / n)
+    u = {k: average(sum(f[k] for f in flow)) for k in ("income", "business", "tax", "invested")}
+    cats = {}
+    for m in months:
+        for k, v in reports.spending(c, *reports.month_range(m), "month", owner, part="personal")[1]:
+            cats[k] = cats.get(k, 0) + v
+    once = _once(c, owner, months, average(sum(f["spent"] for f in flow))) if n >= 3 else []
+    for t in once:
+        cats[t["category"]] -= t["paid"]
+    u["once"], every = average(sum(t["paid"] for t in once)), sorted(((k, average(v)) for k, v in cats.items() if average(v)), key=lambda x: -x[1])
+    u["spent"] = average(sum(cats.values()))
+    u["cats"] = every[:8] + ([("Everything else", rest)] if (rest := u["spent"] - sum(v for _, v in every[:8])) and len(every) > 8 else [])
+    u["left"] = u["income"] - u["business"] - u["tax"] - u["spent"] - u["once"] - u["invested"]  # from the figures shown, so that they add up
+    return {**u, "months": months, "complete": complete, "payments": once, "low": min(f["income"] for f in flow), "high": max(f["income"] for f in flow)}
+
+
+def _once(c, owner, months, spent):
+    """Payments of at least a fifth of a month's spending, to someone paid in only one of the months."""
+    sql, args = reports.scope(owner)
+    rows = c.execute(f"SELECT t.id, t.date, t.category, d.descr, -(t.amount-{reports.BIZ.replace('amount', 't.amount').replace('biz_pct', 't.biz_pct')}) AS paid FROM {reports.counted(owner)} t JOIN {reports.view(owner)} d ON d.id=t.id "
+                     f"WHERE t.kind='expense' AND substr(t.date,1,7) IN ({','.join('?' * len(months))}){sql.replace('owner', 't.owner').replace('root', 't.root')} ORDER BY paid DESC", [*months, *args]).fetchall()
+    seen = {}
+    for t in rows:
+        seen.setdefault(words(t["descr"]) or t["id"], set()).add(t["date"][:7])
+    return [dict(t) for t in rows if t["paid"] >= max(spent / 5, 5_000_00) and t["category"] not in STEADY and len(seen[words(t["descr"]) or t["id"]]) == 1]
+
+
 # ---------- budgets and goals ----------
 
 def _before(month, n):

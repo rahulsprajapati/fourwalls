@@ -62,6 +62,10 @@ Payments that no rule recognises are left in "Other". Open Transactions and choo
 
 This needs macOS 26 or later with Apple Intelligence turned on, and Apple's Command Line Tools. The model runs on this Mac: `fourwalls/reader/suggest.swift` uses only the on-device model and is started with its network access blocked. It gets the name of the payee and a few of your similar past choices, never amounts, dates or account numbers. It never adds up money.
 
+## A usual month
+
+The Overview shows what an average month brings in, where it goes and what is left, for the family or one person. It uses up to twelve finished months that have statements for every account. Large payments made only once are listed separately, so a new laptop does not look like a monthly habit.
+
 ## Hide amounts
 
 "Hide amounts" in the menu turns every amount into a percentage, for example of what was earned in that month. The top of each page says what 100% is. Account numbers, units and foreign amounts become dots. So does everything on the Tax page, because tax rates are public and a percentage would give the income away. Names, dates and descriptions stay. Each device has its own switch, and it stays on until you turn it off.

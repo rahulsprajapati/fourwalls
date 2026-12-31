@@ -422,7 +422,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         flow = sorted({"fy" + reports.fy_start(date.fromisoformat(x + "-01"))[:4] for x in months}) if month == "all" else months[-12:] if "-" in month else within(months, (start, end))
         s = reports.summary(c, start, end, who, acc)
         return page(request, "home.html", month=month, offer=offer, whole=(s["income"], "what was earned in the time you chose") if s["income"] > 0 else None,
-                    s=s, groups=reports.overview(c, start, end), flow=reports.cashflow(c, flow, who, acc),
+                    s=s, usual=None if acc else plan.usual(c, who), groups=reports.overview(c, start, end), flow=reports.cashflow(c, flow, who, acc),
                     owners=ledger.owners(c), accounts=reports.accounts(c), who=who, acc=acc, missing=reports.missing(c), dues=reports.dues(c),
                     unconfirmed=c.execute("SELECT count(*) FROM v WHERE msg_id IS NOT NULL AND date BETWEEN ? AND ?", (start, end)).fetchone()[0],
                     unaccounted=sum(w["unaccounted"] for w in reports.wallets(c, start, end)), empty=not c.execute("SELECT 1 FROM tx").fetchone())
