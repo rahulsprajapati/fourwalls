@@ -124,6 +124,8 @@ uv run pytest -q -n 6
 ## Plan and alerts
 
 - **Plan** shows recurring payments with their next date and price rises, monthly budgets, and goals with the amount needed each month.
+- Answer questions right in **To do** or on Home: whether a payment is a loan, what a payee is, or whether it was for work. What you say a payee is, is used for later payments too, and can be removed under Work expenses, "Your rules". "Not sure" stops the question.
+- Payments are shown with a clear name, such as "City Cafe". The bank's own text is on the payment's page, and search still uses it.
 - **To do** also flags price rises, possible double charges, unusually large payments and budgets that were passed. Alerts cover the last 90 days.
 - **Tax** shows how much of the yearly tax-free long-term gain is left, and saves an Excel file for your CA. That file is not encrypted.
 

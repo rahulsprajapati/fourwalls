@@ -35,12 +35,54 @@ def _names(d):
 def unsorted(c):
     """Family payments nobody has sorted yet, one entry per payee, the largest first."""
     found = {}
-    for t in c.execute("SELECT id, descr, amount FROM v WHERE kind='expense' AND category='Other' AND src='auto' AND amount<0 AND acct_type<>'cash' ORDER BY date DESC").fetchall():
+    for t in c.execute("SELECT id, date, descr, amount FROM v WHERE kind='expense' AND category='Other' AND src='auto' AND amount<0 AND acct_type<>'cash' ORDER BY date DESC").fetchall():
         key = words(t["descr"])
-        g = found.setdefault(key or t["id"], {"words": key, "name": " ".join(key) or t["descr"], "ids": [], "total": 0})
+        g = found.setdefault(key or t["id"], {"words": key, "name": " ".join(key) or t["descr"], "ids": [], "descrs": [], "total": 0, "last": t["date"]})
         g["ids"].append(t["id"])
+        g["descrs"].append(t["descr"])
         g["total"] -= t["amount"]
     return sorted(found.values(), key=lambda g: -g["total"])
+
+
+CHANNEL = re.compile(r"^(?:(?:UPI|NEFT|IMPS|RTGS|NACH|ACH|ECS|BBPS|POS|MMT|INF|BIL|VPS|P2A|P2M|BY TRANSFER|TO TRANSFER|BY CLEARING|DR|CR|D|C)\b[\s/:-]*)+", re.I)
+CASH = re.compile(r"^(?:ATW|NWD|EAW)\b", re.I)
+SHORT = set("GST CGST SGST IGST TDS TCS EMI ATM HUF SIP LIC FCY SBI HDFC ICICI BOB UPI NEFT IMPS RTGS INR USD EUR GBP LLP CA TV FY".split())
+
+
+def clear(descr):
+    """The bank's text without its codes and numbers: "UPI-CITY CAFE-CAFE@OKBANK-6324" is "City Cafe". For reading only, never for matching."""
+    d = re.sub(r"\b[A-Z]{4}0[A-Z0-9]{6}\b|[^\s/-]*@\S*?(?=[\s/-]|$)", " ", descr)
+    cash, left = CASH.match(d), CHANNEL.sub("", d)
+    coded = cash or left != d
+    d = CASH.sub("ATM ", d) if cash else left
+    d = re.sub(r"[-/|:_]+", " ", d) if coded else re.sub(r"\b[A-Z]*\d{6,}\w*", " ", d)
+    out = []
+    for w in d.split():
+        digits = sum(x.isdigit() for x in w)
+        if coded and (digits >= 4 and not re.fullmatch(r"20\d\d", w) or w.isdigit() and len(w) < 4 or not re.search(r"\w", w) or digits > 1 and len(w) > 6):
+            continue
+        if not out or w.upper() != out[-1].upper():
+            out.append(w)
+    if coded and len(out) > 1 and out[-1].upper() == "UPI":
+        out.pop()
+    if not any(re.search(r"[A-Za-z]{2}", w) for w in out):
+        handle = re.search(r"\b([a-z]{4,})@", descr, re.I)
+        return handle[1].capitalize() if handle else descr
+    text = " ".join(out)
+    if text.isupper() or text.islower():
+        text = " ".join(w.upper() if re.sub(r"\W", "", w).upper() in SHORT else w.capitalize() for w in out)
+    return text.strip(" -/|:")
+
+
+def learn(c, descrs, category):
+    """Remembers a payee's category for later payments, if one piece of the bank's text names that payee and nothing more."""
+    c.executemany("DELETE FROM rules WHERE biz_pct IS NULL AND instr(upper(?), upper(pattern))", [(d,) for d in descrs])
+    key, d = words(descrs[0]), descrs[0].upper()
+    if not key or key[0] not in d or key[-1] not in d:
+        return
+    name = d[d.index(key[0]):d.rindex(key[-1]) + len(key[-1])]
+    if len(name) >= 4 and words(name) == key and all(name in x.upper() for x in descrs):
+        c.execute("INSERT INTO rules(pattern,kind,category,biz_pct) VALUES(?,'expense',?,NULL) ON CONFLICT(pattern) DO NOTHING", (name, category))
 
 
 def chosen(c):

@@ -19,7 +19,7 @@ def view(c):
             y["n"] += 1
             y["cost"] += round(-t["amount"] * t["biz_pct"] / 100)
         else:
-            g = found.setdefault(words(t["descr"]) or t["id"], {"name": t["descr"], "words": t["descr"], "n": 0, "total": 0, "last": t["date"], "account": f"{t['owner_name']}, {t['bank']} {t['last4']}"})
+            g = found.setdefault(words(t["descr"]) or t["id"], {"name": t["descr"], "words": t["descr"], "root": t["root"], "n": 0, "total": 0, "last": t["date"], "account": f"{t['owner_name']}, {t['bank']} {t['last4']}"})
             g["words"] = _common(g["words"], t["descr"])
             g["n"] += 1
             g["total"] -= t["amount"]

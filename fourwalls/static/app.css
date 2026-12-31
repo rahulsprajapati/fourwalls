@@ -79,3 +79,4 @@ progress{display:block;width:100%;max-width:560px;height:18px;accent-color:var(-
 .veiled input:is([inputmode=decimal],[inputmode=numeric]):not(:focus,:placeholder-shown),.veiled .fixes .wrap input:not(:focus){-webkit-text-security:disc}.veiled .sheet img{filter:blur(9px)}
 .tell p{font-size:1.1rem;max-width:46ch}.tell p:first-child{margin-top:0}.flag h3{font-size:1.15rem;margin:0}.two>section{margin:20px 0 0;min-width:0}.two .bars th{width:auto}.two .bars .track{width:40%}
 .more{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:12px}.more a{display:flex;gap:14px;align-items:center;padding:14px 16px;background:var(--panel);border:1.5px solid var(--line);border-radius:4px;text-decoration:none;color:var(--ink)}.more a:hover{border-color:var(--blue)}.more .icon{color:var(--red)}
+.flag .actions select{width:auto;max-width:100%}

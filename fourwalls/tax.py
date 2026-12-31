@@ -219,7 +219,7 @@ def facts(c, who, fy, today=None):
     f["credit"] = (p["tds"] if f["person"] else 0) + add("credit") - sum(r["amount"] for r in book["rows"] if r["category"] == "TCS" and r["kind"] == "tax")
 
     if salary and p["gross"] is None:
-        f["stop"].append(("Enter the yearly salary before tax, and the TDS on it. The bank shows only what is left after tax.", "#details"))
+        f["stop"].append(("Enter the yearly salary before tax, and the tax already taken from it (TDS). The bank shows only what is left after tax.", "#details"))
     if n := sum(s["gain"] is None for s in f["sales"]):
         f["stop"].append((f"{n} sale{'s have' if n > 1 else ' has'} no purchase price. Import the older tradebooks or fund statements.", "/investments"))
     if any(not r["include_tax"] for r in payments):

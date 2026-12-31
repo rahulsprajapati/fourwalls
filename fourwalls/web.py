@@ -39,9 +39,11 @@ MORE = [("Look closer", [("/overview", "Month in detail", "web", "Every person, 
                          ("/cash", "Cash", "note", "ATM withdrawals and what you spent in cash"), ("/charges", "Bank charges", "globe", "Fees and foreign currency costs")]),
         ("What you own and owe", [("/net-worth", "Net worth", "anchor", "Everything you own, minus what you owe"), ("/investments", "Investments", "swing", "Mutual funds, shares and gold"), ("/loans", "Loans", "house", "Home loans, business loans and EMIs"),
                                   ("/plan", "Budgets and goals", "aim", "Set limits, save for something, see regular payments")]),
-        ("Tax and work", [("/tax", "Tax", "mallet", "How much tax you may owe, and when"), ("/business", "Work expenses", "case", "Costs that can lower your tax if you have a business"), ("/salaries", "Salaries and TDS", "note", "People you pay, and tax you hold back for them")]),
+        ("Tax and work", [("/tax", "Tax", "mallet", "How much tax you may owe, and when"), ("/business", "Work expenses", "case", "Costs that can lower your tax if you have a business"), ("/salaries", "People you pay", "note", "Salaries, and the tax you hold back from them (TDS)")]),
         ("Set up", [("/people", "People and accounts", "mask", "Who is in the family and what belongs to whom"), ("/messages", "Bank messages", "bubble", "Read bank texts between statements"), ("/backup", "Backup", "cocoon", "Keep a safe copy of your data"),
                     ("/devices", "Phones and devices", "signal", "Open Fourwalls on a phone at home"), ("/settings", "Settings", "gear", "Reminders, passphrase and restart")])]
+PLAIN_WORDS = {"TDS": "Tax held back (TDS)", "TCS": "Tax added by the seller (TCS)", "GST": "GST paid to the government", "Forex markup": "Foreign currency fee", "GST on charges": "Tax on bank fees (GST)",
+               "Loan / EMI": "Loan payment (EMI)", "Untracked cash": "Cash not explained", "Own transfer": "Between your own accounts", "Office": "Office and workspace", "Professional fees": "Accountant, lawyer and other fees"}  # shown in place of a category's name
 PLAIN = {"backup.html", "devices.html", "pair.html", "settings.html", "setup.html", "unlock.html"}  # no amounts here, but codes and file names that must stay readable
 MAX_UPLOAD = 100 * 1024 * 1024
 MAX_WAITING = 40  # uploads held in memory until they are saved
@@ -234,7 +236,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     app.state.lan_app, lan = lan_app, net.Lan(lan_app, lan_port)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     pages = Jinja2Templates(directory=HERE / "templates")
-    pages.env.filters.update(money=money, day=day, month=month_name, units=units, price=plan.show_price)
+    pages.env.filters.update(money=money, day=day, month=month_name, units=units, price=plan.show_price, clear=suggest.clear, plain=lambda k: PLAIN_WORDS.get(k, k))
     pages.env.globals.update(TYPES=TYPES, KINDS=ledger.KINDS, CATEGORIES=ledger.CATEGORIES)
 
     # All handlers are async and never await while using the database, so requests take turns on the one connection.
@@ -1159,10 +1161,15 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         return page(request, "attention.html", items=(items := home.todo(store.c)), n_attention=len(items), missing=reports.missing(store.c))
 
     @app.post("/attention")
-    async def dismiss(key: str = Form()):
+    async def dismiss(key: str = Form(), back: str = Form("")):
         store.c.execute("INSERT OR IGNORE INTO dismissed VALUES(?)", (key,))
         store.c.commit()
-        return go("/attention")
+        return go("/" if back == "/" else "/attention")
+
+    @app.post("/todo")
+    async def answer(key: str = Form(), value: str = Form(""), back: str = Form("")):
+        home.answer(store.c, key, value)
+        return go("/" if back == "/" else "/attention")
 
     @app.get("/backup")
     async def backup(request: Request, made: str = ""):

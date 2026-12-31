@@ -69,7 +69,14 @@ IN = [
 
 
 def classify(desc, amount, acct_type, rules=()):
-    """(kind, category, biz_pct or None)"""
+    """(kind, category, biz_pct or None). A rule without a business share came from the To do list, and only fills in what the bank's text leaves open."""
+    kind, cat, pct = _classify(desc, amount, acct_type, [r for r in rules if r["biz_pct"] is not None])
+    if amount < 0 and pct is None and cat in ("Other", "Loan / EMI"):
+        cat = next((r["category"] for r in rules if r["biz_pct"] is None and r["pattern"].upper() in desc.upper()), cat)
+    return kind, cat, pct
+
+
+def _classify(desc, amount, acct_type, rules):
     d = re.sub(r"@\w+", " ", desc.upper())  # "x@airtel" is a payment app, not a phone bill
     if foreign(desc)[0]:
         d = re.sub(r"\(.*?\)", "", d)  # "(0% markup)" describes a purchase, it is not a fee

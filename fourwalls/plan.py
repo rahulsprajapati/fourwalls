@@ -6,6 +6,7 @@ from statistics import median
 from . import reports
 from .invest import _later, words
 from .parse import rupees
+from .suggest import clear
 
 EVERY = [("Monthly", 1, 25, 36), ("Quarterly", 3, 85, 97), ("Yearly", 12, 350, 380)]
 STEADY = ("Subscriptions", "Rent", "Insurance", "Loan / EMI", "Education", "Salaries paid", "Utilities")
@@ -91,13 +92,13 @@ def surprises(c, today=None):
     for r in regular:
         if r["rise"] and r["rise"]["date"] >= since:
             u = r["rise"]
-            out.append((f"rise-{u['tx']}", f"{r['name']} went up to {show_price(u['to'])}", f"It was {show_price(u['from'])} before. {r['every']}, from {r['account']}.", u["tx"]))
+            out.append((f"rise-{u['tx']}", f"{clear(r['name'])} went up to {show_price(u['to'])}", f"It was {show_price(u['from'])} before. {r['every']}, from {r['account']}.", u["tx"]))
     groups = _groups(rows)
     for ts in groups.values():
         for a, b in zip(ts, ts[1:]):
             if b["date"] >= since and a["amount"] == b["amount"] and -b["amount"] >= 500_00 and (date.fromisoformat(b["date"]) - date.fromisoformat(a["date"])).days <= 1 \
                     and not c.execute("SELECT 1 FROM v WHERE account_id=? AND amount=? AND date BETWEEN ? AND ?", (b["account_id"], -b["amount"], a["date"], (date.fromisoformat(b["date"]) + timedelta(days=60)).isoformat())).fetchone():
-                out.append((f"twice-{b['id']}", f"₹{rupees(-b['amount'])} may have been charged twice", f"{b['descr']} on {reports._day(a['date'])} and {reports._day(b['date'])}, from {b['bank']} {b['last4']}.", b["id"]))
+                out.append((f"twice-{b['id']}", f"₹{rupees(-b['amount'])} may have been charged twice", f"{clear(b['descr'])} on {reports._day(a['date'])} and {reports._day(b['date'])}, from {b['bank']} {b['last4']}.", b["id"]))
     told = {tx for *_, tx in out}
     payee, category = {}, {}
     for ts in groups.values():
@@ -107,9 +108,9 @@ def surprises(c, today=None):
         before, same, paid = category.setdefault((t["root"], t["category"]), []), payee.get(t["id"], []), -t["amount"]
         if t["date"] >= since and t["id"] not in told:
             if len(same) >= 3 and paid > 3 * median(same) and paid - median(same) >= 2_000_00:
-                out.append((f"large-{t['id']}", f"₹{rupees(paid)} is far more than usual", f"{t['descr']} on {reports._day(t['date'])}. You normally pay about ₹{rupees(round(median(same)))}.", t["id"]))
+                out.append((f"large-{t['id']}", f"₹{rupees(paid)} is far more than usual", f"{clear(t['descr'])} on {reports._day(t['date'])}. You normally pay about ₹{rupees(round(median(same)))}.", t["id"]))
             elif len(same) < 3 and len(before) >= 8 and paid >= 10_000_00 and paid > max(before) and paid > 5 * median(before):
-                out.append((f"large-{t['id']}", f"₹{rupees(paid)} is your largest payment for {t['category']}", f"{t['descr']} on {reports._day(t['date'])}. A usual one is about ₹{rupees(round(median(before)))}.", t["id"]))
+                out.append((f"large-{t['id']}", f"₹{rupees(paid)} is your largest payment for {t['category']}", f"{clear(t['descr'])} on {reports._day(t['date'])}. A usual one is about ₹{rupees(round(median(before)))}.", t["id"]))
         before.append(paid)
     return out
 

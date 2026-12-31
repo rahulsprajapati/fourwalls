@@ -165,13 +165,13 @@ def test_pages(ready):  # noqa: F811
     assert "TDS of Apr 2026 for" in ready.post(f"/tx/{ids[5]}/mark", data={"what": "tds", "whole": "", **parts, "month": "2026-04"}).text
     page = ready.get("/salaries?m=fy2026").text
     assert '<td>Asha Example</td><td class="n">₹62,000</td><td class="n">₹12,000</td><td class="n">₹50,000</td>' in page  # full pay, TDS, bank
-    assert "TDS for Apr 2026" in page and "TDS by month" in page
+    assert "TDS for Apr 2026" in page and "Tax held back, by month (TDS)" in page
     assert "more than the payment" in ready.post(f"/tx/{ids[5]}/mark", data={"what": "tds", **parts, f"to_{names[0]}": "12001"}).text
     assert "advance tax for FY 2026-27: ₹59,000.50 of tax" in ready.post(f"/tx/{ids[6]}/mark", data={"what": "advance", "tax": "59,000.50", "fy": "2026"}).text
     assert "₹999.50" in ready.get("/salaries?m=2026-06").text and "₹59,000.50" in ready.get(f"/tax?who={me}&fy=2026").text
     ready.post(f"/tx/{ids[6]}/mark", data={"what": "advance", "tax": ""})
     text = ready.get(f"/tax?who={me}&fy=2026").text
-    assert "TDS you paid for employees" in text and "₹28,000" in text and "₹60,000" in text
+    assert "Tax held back for employees" in text and "₹28,000" in text and "₹60,000" in text
     assert ready.post("/people", data={"name": "New Person", "kind": "person", "staff": "on", "back": "1"}).url.path == "/salaries"
 
 

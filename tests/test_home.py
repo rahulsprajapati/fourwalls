@@ -29,7 +29,7 @@ def test_home(ready):  # noqa: F811
     assert not any("Rent" in x[1] for x in due)  # next month's rent is too far away
     t = ready.get("/").text
     assert "You kept" in t and "You earned ₹1,00,000 and spent ₹39,000. Another ₹5,000 went to investments." in " ".join(t.split())
-    assert "Sort payments to 1 payee" in t and "/overview?m=2026-08" in t
+    assert "What is Blue Lagoon?" in t and "/overview?m=2026-08" in t
     assert "Kotak card 1" not in ready.post(f"/dues/{due[0][4]}/paid").text.split("To pay soon")[1].split("What to do next")[0]
     assert ready.post(f"/dues/{due[0][4]}/paid", data={"undo": "1", "back": "/overview"}).url.path == "/overview"
     assert ready.get("/?m=2026-07&owner=1").url.path == "/overview"
@@ -42,7 +42,7 @@ def test_todo_has_everything_once(ready):  # noqa: F811
     put(c, me, "ICICI", "current", date(2026, 7, 1), date(2026, 7, 31), [(7, 1, "INVOICE ACME", 90000)])
     items = home.todo(c, date(2026, 8, 5))
     titles = " | ".join(i["title"] for i in items)
-    assert "Add 1 missing statement" in titles and "a loan?" in titles and "Confirm your work expenses" in titles
+    assert "Add 1 missing statement" in titles and "a loan?" in titles and "Was Coworking Desk for work?" in titles
     assert any("Jun 2026" in i["detail"] for i in items) and any("₹4,000" in i["detail"] for i in items)
     for i in items:
         assert ready.get(i["link"]).status_code == 200
