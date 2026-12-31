@@ -22,7 +22,6 @@ TYPES = [
     ("cover", "Business insurance", "For example professional indemnity. Not life or family health insurance.", True, r"INDEMNITY|CYBER INSURANCE", ()),
     ("repairs", "Repairs and upkeep", "Of a work computer or office.", True, None, ()),
     ("members", "Professional memberships", "", True, None, ()),
-    ("loan", "Interest on a business loan", "Only the interest. Paying back the loan itself is not a cost.", True, None, ()),
 ]
 KEYS = {t[0]: t for t in TYPES}
 # Salaries and TDS have a page of their own. A bank message is not proof enough for tax, and cash has its own rules.

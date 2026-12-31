@@ -1,4 +1,5 @@
 """Looking ahead: recurring payments, unusual payments, budgets and goals. Amounts are paise."""
+import re
 from datetime import date, timedelta
 from statistics import median
 
@@ -8,6 +9,7 @@ from .parse import rupees
 
 EVERY = [("Monthly", 1, 25, 36), ("Quarterly", 3, 85, 97), ("Yearly", 12, 350, 380)]
 STEADY = ("Subscriptions", "Rent", "Insurance", "Loan / EMI", "Education", "Salaries paid", "Utilities")
+EARLY = re.compile(r"PRE-?PAY|PART ?PAY|FORE ?CLOS", re.I)  # paying off a loan early is not a monthly habit
 RECENT = 90  # days: older surprises are history, not alerts
 ALL = "All spending"
 
@@ -148,10 +150,11 @@ def usual(c, owner=None, today=None):
     once = _once(c, owner, months, average(sum(f["spent"] for f in flow))) if n >= 3 else []
     for t in once:
         cats[t["category"]] -= t["paid"]
+    u["loans"] = average(cats.pop("Loan / EMI", 0))  # on its own line: it goes on whatever the family does
     u["once"], every = average(sum(t["paid"] for t in once)), sorted(((k, average(v)) for k, v in cats.items() if average(v)), key=lambda x: -x[1])
     u["spent"] = average(sum(cats.values()))
     u["cats"] = every[:8] + ([("Everything else", rest)] if (rest := u["spent"] - sum(v for _, v in every[:8])) and len(every) > 8 else [])
-    u["left"] = u["income"] - u["business"] - u["tax"] - u["spent"] - u["once"] - u["invested"]  # from the figures shown, so that they add up
+    u["left"] = u["income"] - u["business"] - u["tax"] - u["spent"] - u["loans"] - u["once"] - u["invested"]  # from the figures shown, so that they add up
     return {**u, "months": months, "complete": complete, "payments": once, "low": min(f["income"] for f in flow), "high": max(f["income"] for f in flow)}
 
 
@@ -163,7 +166,7 @@ def _once(c, owner, months, spent):
     seen = {}
     for t in rows:
         seen.setdefault(words(t["descr"]) or t["id"], set()).add(t["date"][:7])
-    return [dict(t) for t in rows if t["paid"] >= max(spent / 5, 5_000_00) and t["category"] not in STEADY and len(seen[words(t["descr"]) or t["id"]]) == 1]
+    return [dict(t) for t in rows if t["paid"] >= max(spent / 5, 5_000_00) and (t["category"] not in STEADY or EARLY.search(t["descr"])) and len(seen[words(t["descr"]) or t["id"]]) == 1]
 
 
 # ---------- budgets and goals ----------

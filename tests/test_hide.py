@@ -26,7 +26,7 @@ def test_no_amount_is_left_on_any_page(ready):  # noqa: F811
     ready.post(upload(ready, "03_hdfc_credit_card.pdf") + "/save", data={"bank": "HDFC", "kind": "card", "last4": "4417", "owner": "1", "accept": "on"})
     waiting = upload(ready, "05_kotak_credit_card.pdf")
     c = ready.app_store.c
-    pages = PAGES + ["/salaries", "/net-worth", "/investments", "/messages", "/charges?m=all&card=2", "/spending?m=all", "/?m=all", waiting, "/statements/1", "/suggestions", "/business/find?type=phone&q=a", "/ask?what=spent&m=all", "/ask?what=balance", "/ask?what=left&m=all"] + [f"/tx/{r[0]}" for r in c.execute("SELECT id FROM tx")]
+    pages = PAGES + ["/salaries", "/net-worth", "/investments", "/messages", "/charges?m=all&card=2", "/spending?m=all", "/?m=all", waiting, "/statements/1", "/suggestions", "/business/find?type=phone&q=a", "/ask?what=spent&m=all", "/ask?what=balance", "/ask?what=left&m=all", "/loans"] + [f"/tx/{r[0]}" for r in c.execute("SELECT id FROM tx")]
     assert "₹" in shown(ready.get("/?m=all").text)
     r = ready.post("/hide", data={"on": "1", "back": "/transactions?m=all"})
     assert r.url.path == "/transactions" and "Show amounts" in r.text and "veiled" in r.text and "100% is the earnings of an average month" in r.text

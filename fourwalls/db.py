@@ -8,7 +8,7 @@ from pathlib import Path
 
 import sqlcipher3
 
-VERSION = 14
+VERSION = 15
 MIN_PASSPHRASE = 10
 SCHEMA = """
 CREATE TABLE entities(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN('person','business','huf')),
@@ -91,6 +91,9 @@ ALTER TABLE tx ADD COLUMN markup INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tx ADD COLUMN markup_gst INTEGER NOT NULL DEFAULT 0;
 """, 14: """
 ALTER TABLE tx ADD COLUMN biz_type TEXT NOT NULL DEFAULT '';
+""", 15: """
+CREATE TABLE loans(id INTEGER PRIMARY KEY, name TEXT NOT NULL, pattern TEXT NOT NULL UNIQUE, use TEXT NOT NULL CHECK(use IN('home','business','other')));
+CREATE TABLE loan_years(loan_id INTEGER NOT NULL REFERENCES loans(id) ON DELETE CASCADE, fy TEXT NOT NULL, interest INTEGER NOT NULL, principal INTEGER NOT NULL, PRIMARY KEY(loan_id, fy));
 """}  # `v` leaves out employees, so nothing adds them up by accident; `every` is only for showing one person or one transaction
 
 
@@ -152,7 +155,12 @@ class Store:
 
     def open(self, passphrase):
         self.c = connect(self.path, passphrase)
+        old = self.c.execute("PRAGMA user_version").fetchone()[0] < VERSION
         upgrade(self.c)
+        if old:  # a new version may sort payments better
+            from . import ledger
+            ledger.refresh(self.c)
+            self.c.commit()
         self.passphrase = passphrase
 
     def close(self):

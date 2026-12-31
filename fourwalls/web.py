@@ -18,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from starlette.formparsers import MultiPartParser
 
-from . import ask, costs, desktop, export, hide, invest, ledger, messages, net, plan, readers, remind, reports, suggest, tax, template
+from . import ask, costs, desktop, export, hide, invest, ledger, loans, messages, net, plan, readers, remind, reports, suggest, tax, template
 from .db import MIN_PASSPHRASE, Store, WrongPassphrase
 from .parse import ROLE_LABELS, empty, is_investment, parse, parse_date, parse_deel, rupees, says_empty, signature, to_paise
 
@@ -1282,6 +1282,27 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             store.c.execute("UPDATE others SET amount=CASE WHEN amount<0 THEN -? ELSE ? END, as_of=? WHERE id=?", (value, value, date.today().isoformat(), oid))
         store.c.commit()
         return go("/net-worth")
+
+    # ---------- loans ----------
+
+    @app.get("/loans")
+    async def loans_page(request: Request):
+        return page(request, "loans.html", USES=loans.USES, **loans.view(store.c))
+
+    @app.post("/loans")
+    async def add_loan(name: str = Form(), words: str = Form(), use: str = Form("")):
+        loans.add(store.c, name, words, use)
+        return go("/loans")
+
+    @app.post("/loans/{lid}/year")
+    async def loan_year(lid: int, fy: str = Form(), interest: str = Form(), principal: str = Form()):
+        loans.set_year(store.c, lid, fy, paise(interest), paise(principal))
+        return go("/loans")
+
+    @app.post("/loans/{lid}/delete")
+    async def delete_loan(lid: int):
+        loans.delete(store.c, lid)
+        return go("/loans")
 
     # ---------- tax ----------
 

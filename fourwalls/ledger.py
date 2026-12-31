@@ -11,7 +11,7 @@ KINDS = ["expense", "income", "transfer", "investment", "charge", "tax", "refund
 CATEGORIES = ["Groceries", "Food", "Rent", "Utilities", "Fuel", "Travel", "Shopping", "Health", "Insurance", "Entertainment", "Subscriptions",
               "Education", "Loan / EMI", "Software", "Professional fees", "Salaries paid", "Office", "Untracked cash", "Other",
               "Salary", "Business income", "Interest", "Dividend", "Gift", "Other income",
-              "Card bill payment", "Own transfer", "Cash withdrawal", "Cash deposit", "Opening cash",
+              "Card bill payment", "Own transfer", "Cash withdrawal", "Cash deposit", "Opening cash", "Loan received",
               "Mutual fund / SIP", "Stocks", "Gold", "Retirement",
               "Bank fee", "Card fee", "ATM fee", "Interest charged", "Forex markup", "GST on charges", "Income tax", "TDS", "TCS", "GST", "Refund"]
 
@@ -30,12 +30,12 @@ OUT = [
     (r"\bATM\b|\b[NE]WD\b|\bATW\b|(CASH|CSH) ?(WDL|WITHDRAWAL)", "transfer", "Cash withdrawal"),
     (r"CARD BILL|^CC \d|CREDIT CARD|CRED\.CLUB|\bCRED\b|ONECARD|SCAPIA|SBI ?CARDS?\b", "transfer", "Card bill payment"),
     (r"OWNER TRANSFER|\bSELF\b|DRAWINGS|OWN A/?C", "transfer", "Own transfer"),
+    (r"\bEMI\b|\bLOAN\b|HOUSING ?(FIN|LN\b)|HOME ?FIN|\bHFL\b", "expense", "Loan / EMI"),  # before gold and LIC: a gold loan is not gold
     (r"GOLD", "investment", "Gold"),
     (r"MUTUAL FUND|\bSIP\b|\bMF\b|TICKERTAPE|INDIAN CLEARING|\bICCL\b|BSE STAR", "investment", "Mutual fund / SIP"),
     (r"ZERODHA|GROWW|UPSTOX", "investment", "Stocks"),
     (r"\bNPS\b|\bPPF\b|NATIONAL PENSION", "investment", "Retirement"),
     (r"SALARY", "expense", "Salaries paid"),
-    (r"\bEMI\b|\bLOAN\b", "expense", "Loan / EMI"),
     (r"INSURANCE|\bLIC\b|PREMIUM", "expense", "Insurance"),
     (r"CA FEES|CONSULTANCY|PROFESSIONAL FEE|LEGAL", "expense", "Professional fees"),
     (r"COWORKING|OFFICE", "expense", "Office"),
@@ -61,6 +61,7 @@ IN = [
     (r"GIFT", "income", "Gift"),
     (r"DIVIDEND|\bDIV\b", "income", "Dividend"),
     (r"INTEREST|\bINT\.? ?PD|INT\.PD", "income", "Interest"),
+    (r"\bLOAN\b", "transfer", "Loan received"),  # it has to be paid back, so it is not income
     # Money coming back from an investment is not income; only the gain is, and that is worked out from the trades
     (r"MUTUAL FUND|REDEMPTION|INDIAN CLEARING|\bICCL\b|BSE STAR", "investment", "Mutual fund / SIP"),
     (r"ZERODHA|GROWW|UPSTOX", "investment", "Stocks"),
@@ -420,12 +421,32 @@ def refresh(c):
         kind, cat, pct = classify(t["descr"], t["amount"], t["acct_type"], rules)
         works = t["owner_kind"] == "business" or t["acct_type"] == "current"
         own = pct is not None
-        if pct is None:
-            pct = 100 if works and kind in ("expense", "charge", "refund", "income") else 0
+        if pct is None:  # paying back a loan is not a cost, so an EMI waits for the Loans page
+            pct = 100 if works and cat != "Loan / EMI" and kind in ("expense", "charge", "refund", "income") else 0
         c.execute("UPDATE tx SET kind=?, category=?, src=?, biz_pct=?, biz_ok=? WHERE id=?",
                   (kind, cat, "rule" if own else "auto", pct, int(own or (kind == "income" and works)), t["id"]))
+    _loans(c)
     _pair_transfers(c)
     _sync_cash(c)
+
+
+def loan_of(loans, descr):
+    """The loan whose words are in a payment's text. The longest words win."""
+    return max((x for x in loans if x["pattern"].upper() in descr.upper()), key=lambda x: len(x["pattern"]), default=None)
+
+
+def _loans(c):
+    """Marks the payments of each loan on the Loans page. Only the interest on a business loan is a business cost, by the bank's figures for that year."""
+    loans = c.execute("SELECT * FROM loans").fetchall()
+    share = {(r["loan_id"], r["fy"]): 100 * r["interest"] / (r["interest"] + r["principal"]) for r in c.execute("SELECT * FROM loan_years")}
+    for t in c.execute("SELECT * FROM every WHERE (statement_id IS NOT NULL OR msg_id IS NOT NULL) AND src<>'user' AND kind='expense' AND amount<0").fetchall() if loans else ():
+        if x := loan_of(loans, t["descr"]):
+            pct = share.get((x["id"], fy_of(t["date"])), 0) if x["use"] == "business" else 0  # a fraction, so that the interest is right to the rupee
+            c.execute("UPDATE tx SET category='Loan / EMI', src='rule', biz_pct=?, biz_ok=1, biz_type='' WHERE id=?", (pct, t["id"]))
+
+
+def fy_of(day):
+    return str(int(day[:4]) - (day[5:7] < "04"))
 
 
 def _numbers(t):

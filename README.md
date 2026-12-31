@@ -66,6 +66,10 @@ This needs macOS 26 or later with Apple Intelligence turned on, and Apple's Comm
 
 The Overview shows what an average month brings in, where it goes and what is left, for the family or one person. It uses up to twelve finished months that have statements for every account. Large payments made only once are listed separately, so a new laptop does not look like a monthly habit.
 
+## Loans
+
+On the Loans page you say what each loan is for: a home, business or something else. Fourwalls then recognises its EMIs by the words in the bank text. For each financial year, type the interest and principal from the bank's loan certificate. Only the interest on a business loan counts as a business cost. Loan money you receive is not counted as income.
+
 ## Hide amounts
 
 "Hide amounts" in the menu turns every amount into a percentage, for example of what was earned in that month. The top of each page says what 100% is. Account numbers, units and foreign amounts become dots. So does everything on the Tax page, because tax rates are public and a percentage would give the income away. Names, dates and descriptions stay. Each device has its own switch, and it stays on until you turn it off.
