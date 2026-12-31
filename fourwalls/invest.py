@@ -10,11 +10,11 @@ from . import reports
 from .parse import parse_date, rupees, to_paise
 
 UNIT = 1_000_000
-# "metal" is bought and shown with shares but taxed differently. "gold" is only digital gold, typed in by hand.
-ASSETS = {"stock": "Stocks and ETFs", "metal": "Gold or silver ETF, or gold bond", "mf": "Mutual funds", "gold": "Digital gold", "other": "Other"}
+# "metal" is bought and shown with shares but taxed differently. "gold" is only digital gold, and "coin" what was delivered from it.
+ASSETS = {"stock": "Stocks and ETFs", "metal": "Gold or silver ETF, or gold bond", "mf": "Mutual funds", "gold": "Digital gold", "coin": "Physical gold", "other": "Other"}
 TERMS = {"long": "Long term", "short": "Short term", "day": "Same day", "": "Not known"}
 # shortcut: every fund is treated as an equity fund (12 months), except gold and silver funds. Debt funds have other rules, in tax.py.
-MONTHS_FOR_LONG = {"stock": 12, "metal": 12, "mf": 12, "gold": 24, "other": 24}
+MONTHS_FOR_LONG = {"stock": 12, "metal": 12, "mf": 12, "gold": 24, "coin": 24, "other": 24}
 METAL_FUND = r"\b(GOLD|SILVER)\b"
 # shortcut: a file without ISINs shows only the trading symbol, so the known ETFs are listed. SKYGOLD and GOLDIAM are companies. Add new ETFs here.
 METAL_ETF = r"(GOLD|SILVER) ?(BEES|I?ETF|CASE|SHARE|ADD|HALF|1$)|^(SETF|HDFC|AXIS|KOTAK|LICMF|BSL|ABSL|Q|IDBI|IVZIN|TATA|E|UNION|GROWW|UTI|MO)(GOLD|SILVER)"
@@ -42,7 +42,7 @@ def asset(isin, name):
 
 def read(doc):
     """{kind, source, holder, as_of, start, end, positions, trades, problem, skipped}, or None for any other kind of file."""
-    return _cas(doc) or _tables(doc)
+    return _cas(doc) or _gold(doc) or _tables(doc)
 
 
 def _blank(kind, source):
@@ -172,6 +172,54 @@ def _cas(doc):
     return out
 
 
+def _gold(doc):
+    """SafeGold's statement of digital gold, which covers its partners' apps such as Tickertape. Each app has its own running balance."""
+    out, last, moved, wrong, unknown = _blank("safegold", "SafeGold"), {}, {}, 0, []
+    for grid in doc.candidates:
+        keys = None
+        for r in grid:
+            k = [_key(x) for x in r]
+            if {"date", "transactiontype", "particulars", "goldgrams", "closingbalancegrams"} <= set(k):
+                keys = k
+            elif keys and any(r):
+                d = dict(zip(keys, (str(x).strip() for x in r)))
+                day, qty, left, kind = parse_date(d["date"])[0], units(d["goldgrams"]), units(d["closingbalancegrams"]), d["transactiontype"].upper()
+                if not day or not qty or left is None:
+                    wrong += 1
+                    continue
+                qty, app, sign = abs(qty), d.get("distributor", ""), -1 if re.search(r"\bS[EO]LL?D?\b|DELIVER|REDE|SENT|DEBIT", kind) else 1
+                before = last.get(app, (left - sign * qty,))[0]
+                last[app] = (left, last[app][1] if app in last else before)
+                if abs(left - before + sign * qty) <= UNIT // 1000:  # the balance knows better than the wording
+                    sign = -sign
+                elif abs(left - before - sign * qty) > UNIT // 1000:
+                    wrong += 1
+                paid = re.search(r"\bfor (?:₹|Rs\.?|INR) ?([\d,]+(?:\.\d+)?)", d["particulars"], re.I)
+                if "TRANSFER" in kind:  # between the owner's own apps, so both sides are in the file
+                    moved[d.get("transactionid")] = moved.get(d.get("transactionid"), 0) + sign * qty
+                    continue
+                if sign < 0 and re.search("DELIVER|REDE", kind):
+                    what, amount = "Delivery", 0
+                elif sign > 0 and re.search("GIFT|REWARD|BONUS", kind):
+                    what, amount = "Gift", 0  # nothing was paid for it
+                elif paid and re.search(r"BUY|BOUGHT|PURCHASE|SIP" if sign > 0 else r"SELL|SOLD", kind):
+                    what, amount = "Buy" if sign > 0 else "Sell", to_paise(paid[1])[0]
+                else:
+                    unknown.append(d["transactiontype"][:40])
+                    continue
+                out["trades"].append({"folio": "", "name": "Digital gold", "isin": "", "asset": "gold", "date": day.isoformat(), "qty": sign * qty, "amount": amount, "ref": d.get("transactionid", ""), "descr": what})
+    if not out["trades"]:
+        return None
+    if wrong:
+        out["problem"] += f"The balance does not follow in {wrong} {'row' if wrong == 1 else 'rows'}. "
+    if unknown or any(abs(x) > UNIT // 1000 for x in moved.values()):
+        out["problem"] += "Some entries are left out because Fourwalls does not know them: " + ", ".join(dict.fromkeys(unknown or ["a transfer with only one side"])) + "."
+    days = [t["date"] for t in out["trades"]]
+    out.update(start=min(days), end=max(days), as_of=max(days))
+    out["positions"] = [{"folio": "", "name": "Digital gold", "isin": "", "asset": "gold", "qty": sum(x[0] for x in last.values()), "cost": None, "value": None, "opening": max(0, sum(x[1] for x in last.values()))}]
+    return out
+
+
 def is_profit_report(doc):
     """A broker's profit and loss file. It is not read, because the tradebook has the same sales with their dates."""
     return bool(re.search(r"\bP ?& ?L (?:statement|report)|\btax ?P ?& ?L\b|profit (?:and|&) loss", doc.text, re.I)) or any({"symbol", "buyvalue", "sellvalue"} <= {_key(x) for x in r} for g in doc.candidates for r in g)
@@ -207,7 +255,7 @@ def drop(c, fid):
 
 
 def add_gold(c, entity, day, grams, amount, sell=False):
-    """Digital gold has no statement to import, so the grams are typed in."""
+    """Gold bought in an app that gives no statement, so the grams are typed in."""
     qty = units(grams)
     if not qty or qty < 0 or amount <= 0 or day > date.today().isoformat():
         raise ValueError("Enter the grams and the amount, with a date that is not in the future.")
@@ -243,6 +291,11 @@ def _trades(c):
         k = (t["owner"], t["kind"], t["folio"], t["isin"] or t["name"].upper(), t["date"], t["qty"], t["amount"], t["ref"])
         per.setdefault(k, {}).setdefault(t["file_id"], []).append(t)
     rows = [t for files in per.values() for t in max(files.values(), key=len)]
+    known = [t for t in rows if t["kind"] == "safegold"]
+    for t in [t for t in rows if t["kind"] == "gold"]:  # typed in earlier, and now in a statement too
+        if same := next((x for x in known if x["root"] == t["root"] and x["date"] == t["date"] and x["qty"] * t["qty"] > 0 and abs(x["amount"] - t["amount"]) <= max(100, t["amount"] // 100)), None):
+            known.remove(same)
+            rows.remove(t)
     return sorted(rows, key=lambda t: (t["date"], t["id"]))
 
 
@@ -274,13 +327,13 @@ def gains(c):
     shortcut: no brokerage or other charges, and no bonus or split (the units are compared with the holdings file instead). Both matter for tax."""
     books = {}
     for t in _trades(c):
-        books.setdefault((t["owner"], t["kind"], t["folio"], t["isin"] or t["name"].upper()), []).append(t)
+        books.setdefault((t["owner"], "gold" if t["asset"] == "gold" else t["kind"], t["folio"], t["isin"] or t["name"].upper()), []).append(t)
     opening = {}
     for p in c.execute(_OWNER.format("positions") + " WHERE x.opening>0 ORDER BY f.start DESC"):  # the earliest statement is written last
         opening[(p["owner"], "cas", p["folio"], p["isin"] or p["name"].upper())] = p["opening"]
     sales, lots = [], {}
     for k, ts in books.items():
-        have = [{"qty": opening[k], "cost": None, "date": None}] if k in opening else []
+        have, coins = [{"qty": opening[k], "cost": None, "date": None}] if k in opening else [], []
         for day in dict.fromkeys(t["date"] for t in ts):
             today = [t for t in ts if t["date"] == day]
             buys = [{"qty": t["qty"], "cost": t["amount"], "date": day} for t in today if t["qty"] > 0]
@@ -288,6 +341,9 @@ def gains(c):
                 have, buys = have + buys, []
             for t in today:
                 if t["qty"] > 0:
+                    continue
+                if t["descr"] == "Delivery" and t["kind"] == "safegold":  # still owned, with the same cost and date. shortcut: a later sale of the coins has to be added on the Tax page
+                    coins += [{"qty": n, "cost": cost, "date": bought} for n, cost, bought in _take(have, -t["qty"])]
                     continue
                 left, sold = -t["qty"], []
                 same = min(left, sum(b["qty"] for b in buys))
@@ -303,7 +359,9 @@ def gains(c):
                     sales.append({**{x: t[x] for x in ("owner", "owner_name", "root", "name", "asset", "date")}, "qty": n, "proceeds": part, "cost": cost, "bought": bought,
                                   "gain": None if cost is None else part - cost, "term": term})
             have += buys
-        lots[k] = {**ts[-1], "parts": have, "qty": sum(x["qty"] for x in have), "cost": None if any(x["cost"] is None for x in have) else sum(x["cost"] for x in have)}
+        for key, what, parts in ((k, {}, have), ((*k[:3], "PHYSICAL GOLD"), {"name": "Physical gold", "asset": "coin"}, coins)):
+            if parts or not what:
+                lots[key] = {**ts[-1], **what, "parts": parts, "qty": sum(x["qty"] for x in parts), "cost": None if any(x["cost"] is None for x in parts) else sum(x["cost"] for x in parts)}
     return sorted(sales, key=lambda s: s["date"], reverse=True), lots
 
 
@@ -324,7 +382,7 @@ def holdings(c, gold_price=None, gold_on=None):
     for lot in lots.values():
         if lot["qty"] <= 0 or lot["kind"] == "cas" or (lot["kind"] == "trades" and lot["owner"] in listed):
             continue
-        worth = round(Decimal(lot["qty"]) * gold_price / UNIT) if lot["kind"] == "gold" and gold_price else None
+        worth = round(Decimal(lot["qty"]) * gold_price / UNIT) if lot["asset"] in ("gold", "coin") and gold_price else None
         out.append({**lot, "value": worth, "as_of": gold_on if worth is not None else lot["date"]})
     for p in out:
         p["gain"] = None if p["value"] is None or p["cost"] is None else p["value"] - p["cost"]
@@ -344,6 +402,9 @@ def problems(c):
         t = p["kind"] == "holdings" and (book.get((p["owner"], p["isin"])) or named.get((p["owner"], p["name"].upper())))
         if t and t["date"] <= p["as_of"] and t["qty"] != p["qty"]:
             out.append((f"units-{p['owner']}-{p['name']}-{p['qty']}-{t['qty']}", f"{p['name']}: {show(p['qty'])} held, but the tradebook leads to {show(t['qty'])}", "A tradebook may be missing, or there was a bonus, split or transfer. Gains for it may be wrong."))
+    for p in _sorted_out(c, c.execute(_OWNER.format("positions").replace("SELECT x.*", "SELECT x.*, f.start") + " WHERE f.kind='safegold' AND x.opening>0").fetchall()):
+        if sum(t["qty"] for t in _trades(c) if t["asset"] == "gold" and t["owner"] == p["owner"] and t["date"] < p["start"]) < p["opening"] - UNIT // 1000:
+            out.append((f"gold-{p['owner']}-{p['start']}", f"Gold bought before {reports._day(p['start'])} is missing", f"The SafeGold statement starts with {show(p['opening'])} g. Add the statements for the earlier years, so that your gold and its cost are right."))
     for s in sips(c):
         if s["state"] == "missed":
             out.append((f"sip-{s['account_id']}-{s['next']}-{s['amount']}", f"No SIP payment of ₹{rupees(s['amount'])} around {reports._day(s['next'])}", f"{s['name']} from {s['account']}. It may have been stopped, or the payment failed."))
@@ -394,11 +455,13 @@ def sips(c, today=None):
 def gold_waiting(c):
     """Gold payments in the bank with no grams entered yet."""
     have = Counter((t["owner"], t["date"], t["amount"]) for t in _trades(c) if t["kind"] == "gold" and t["qty"] > 0)
-    out = []
+    listed, out = [t for t in _trades(c) if t["kind"] == "safegold" and t["descr"] == "Buy"], []
     for t in c.execute("SELECT * FROM v WHERE kind='investment' AND category='Gold' AND amount<0 AND acct_type<>'cash' ORDER BY date").fetchall():
         k = (t["owner"], t["date"], -t["amount"])
         if have[k]:
             have[k] -= 1
+        elif hit := next((x for x in listed if x["root"] == t["root"] and abs(x["amount"] + t["amount"]) <= 100 and abs((date.fromisoformat(x["date"]) - date.fromisoformat(t["date"])).days) <= 5), None):
+            listed.remove(hit)
         else:
             out.append(t)
     return out

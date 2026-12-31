@@ -218,3 +218,52 @@ def test_gold_fund_is_not_an_equity_fund():
 def test_only_digital_gold_asks_for_grams():
     kind = lambda d: ledger.classify(d, -1000, "savings")[1]
     assert (kind("UPI-TICKERTAPE GOLD SIP"), kind("ACH D- EXAMPLE GOLD ETF"), kind("ACH D- EXAMPLE GOLD FUND SIP")) == ("Gold", "Stocks", "Mutual fund / SIP")
+
+
+def gold(rows, name="statement.csv"):
+    return invest.read(readers.read("\n".join(["Date,User ID,Distributor,Transaction ID,Transaction Type,Particulars,Gold Grams,Closing Balance Grams", *rows]).encode(), name))
+
+
+BUY = '2024-05-0{d} 10:11:12,1,Tickertape,{d},Buy,"Purchased {g} grams of 24K gold for ₹{a} at ₹7000.00/g (Incl. GST of ₹9.99)",{g},{b}'
+YEAR = ["2024-06-01 10:00:00,1,SafeGold,50,Wallet Transfer Received,Gold transferred from Tickertape (99.99% to 99.99% purity),2,2",
+        "2024-06-02 10:00:00,1,SafeGold,60,Gold Delivery,Ordered a coin of 1.5 grams 24K gold for delivery (Paid making charge of ₹300),1.5,0.5",
+        BUY.format(d=1, g=1, a="7000.5", b=1), BUY.format(d=2, g=2, a=15000, b=3), "2024-05-03 10:00:00,1,Tickertape,3,Gift Received,Received 0.01 grams of 24K gold worth ₹70 from Tickertape,0.01,3.01",
+        "2024-06-01 10:00:00,1,Tickertape,50,Wallet Transfer Sent,Gold transferred to SafeGold (99.99% to 99.99% purity),2,1.01"]
+NEXT = ["2025-05-01 10:00:00,1,Tickertape,70,Sell,Sold 0.51 grams of 24K gold for ₹5000 at ₹9803/g,0.51,0.5", "2025-05-02 10:00:00,1,SafeGold,71,Sell,Sold 0.5 grams of 24K gold for ₹4900 at ₹9800/g,0.5,0"]
+
+
+def test_safegold_statement(c, rohan):
+    got = gold(YEAR)
+    assert (got["kind"], got["problem"], got["start"], got["end"]) == ("safegold", "", "2024-05-01", "2024-06-02")
+    assert sorted((t["descr"], t["qty"], t["amount"]) for t in got["trades"]) == [("Buy", UNIT, 700050), ("Buy", 2 * UNIT, 1500000), ("Delivery", -3 * UNIT // 2, 0), ("Gift", UNIT // 100, 0)]
+    assert (got["positions"][0]["qty"], got["positions"][0]["opening"]) == (1510000, 0)
+    invest.add_gold(c, rohan, "2024-05-01", "1", 700000)  # typed in before the statement was added
+    save(c, got, rohan, "a")
+    held = {p["name"]: p for p in invest.holdings(c, 10000_00, "2024-07-01")}
+    # The oldest gold went into the coin: 1 g for 7,000.50, and then 0.5 of the 2 g for 15,000
+    assert (held["Physical gold"]["qty"], held["Physical gold"]["cost"], held["Physical gold"]["value"]) == (1500000, 700050 + 375000, 15000_00)
+    assert (held["Digital gold"]["qty"], held["Digital gold"]["cost"]) == (1510000, 1125000)
+    assert invest.gains(c)[0] == [] and invest.problems(c) == []  # neither a coin nor a move between apps is a sale
+    nxt = gold(NEXT)
+    save(c, nxt, rohan, "b")
+    assert [(s["asset"], s["term"], s["proceeds"]) for s in invest.gains(c)[0]] == [("gold", "short", 490000), ("gold", "short", 500000)]
+    assert [p["name"] for p in invest.holdings(c)] == ["Digital gold", "Physical gold"] and invest.problems(c) == []
+
+
+def test_safegold_year_before_is_missing(c, rohan):
+    save(c, gold(NEXT[:1]), rohan, "b")
+    assert any(p[1] == "Gold bought before 1 May 2025 is missing" for p in invest.problems(c))
+
+
+def test_safegold_doubts_are_reported():
+    assert gold([YEAR[2], YEAR[3].replace(",3", ",4"), YEAR[4]])["problem"] == "The balance does not follow in 2 rows. "
+    odd = gold([YEAR[2], "2024-05-05 10:00:00,1,Tickertape,9,Lease Started,Leased 0.5 grams,0.5,0.5"])
+    assert "Lease Started" in odd["problem"] and len(odd["trades"]) == 1
+    assert "only one side" in gold(YEAR[2:])["problem"]
+
+
+def test_bank_payment_for_gold_in_a_statement_is_not_asked_about(c, rohan):
+    put(c, "01_hdfc_savings.pdf", rohan)
+    assert len(invest.gold_waiting(c)) == 1
+    save(c, gold(["2026-11-08 10:11:12,1,Tickertape,1,Buy,Purchased 0.07 grams of 24K gold for ₹1000 at ₹13000/g (Incl. GST of ₹29.1),0.07,0.07"]), rohan, "g")
+    assert invest.gold_waiting(c) == []

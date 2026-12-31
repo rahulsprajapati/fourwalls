@@ -17,4 +17,7 @@ Fourwalls-*.xlsx
 .env*
 .claude/settings.local.json
 /*.pdf
+/*.xlsx
+/*.xls
+/*.csv
 /test-data/

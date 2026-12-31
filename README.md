@@ -32,7 +32,7 @@ Import these the same way as bank statements:
 - Zerodha tradebook, all years, for gains and how long you held each share.
 - Detailed mutual fund statement (CAMS or KFintech PDF) for funds held outside Zerodha.
 
-Values are as of each file's date. Fourwalls never looks up prices online. Gold and silver ETFs from Zerodha are shown with stocks but taxed by their own rules. For digital gold, type in the grams and a price. Add PPF, EPF, deposits, property and loans by hand on the Net worth page.
+Values are as of each file's date. Fourwalls never looks up prices online. Gold and silver ETFs from Zerodha are shown with stocks but taxed by their own rules. SafeGold statements, one for each year, add digital gold (also from Tickertape) and coins delivered from it. Type in the price of a gram, and the grams for other gold apps. Add PPF, EPF, deposits, property and loans by hand on the Net worth page.
 
 ## Tax
 

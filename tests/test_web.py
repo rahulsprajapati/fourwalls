@@ -356,3 +356,20 @@ def test_gold_etf_is_shown_with_stocks(ready):
     where = text.split("Where it is")[1].split("</section>")[0]
     assert "Stocks and ETFs" in where and "₹400" in where and "Digital gold" in where and "₹600" in where and "Gold or silver ETF" not in where
     assert "Gold or silver ETF, or gold bond" in text and "their own tax rules" in text
+
+
+def test_safegold_statement_on_the_pages(ready):
+    from test_invest import YEAR
+    ledger.add_entity(ready.app_store.c, "Asha Example", "person")
+    head = "Date,User ID,Distributor,Transaction ID,Transaction Type,Particulars,Gold Grams,Closing Balance Grams"
+    path = upload(ready, "gold.csv", "\n".join([head, *YEAR]).encode())
+    page = ready.get(path).text
+    assert "A SafeGold statement with 4 entries, from 1 May 2024 to 2 Jun 2024" in page and "Delivery" in page
+    ready.post("/investments/gold-price", data={"price": "10000"})
+    page = ready.post(path + "/save", data={"owner": "1"}).text
+    assert "Physical gold" in page and "1.5 g" in page and "1.51 g" in page and "SafeGold statement" in page
+    where = page.split("Where it is")[1].split("</section>")[0]
+    assert "₹15,000" in where and "₹15,100" in where
+    fid = ready.app_store.c.execute("SELECT id FROM invest_files WHERE kind='safegold'").fetchone()[0]
+    assert "Physical gold" not in ready.post(f"/investments/files/{fid}/undo").text
+    assert ready.get("/net-worth").status_code == ready.get("/tax").status_code == 200
