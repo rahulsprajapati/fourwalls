@@ -6,17 +6,18 @@
 <link rel="icon" href="/static/logo.svg"><link rel="apple-touch-icon" href="/static/icon.png"><meta name="apple-mobile-web-app-title" content="Fourwalls"><meta name="mobile-web-app-capable" content="yes"><meta name="theme-color" content="#C8162B"><link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script>{% block head %}{% endblock %}
 </head>
-<body class="{% block body %}{% endblock %}">
+<body class="{% block body %}{% endblock %}{{ ' veiled' if hide }}">
 {% block shell %}{% import "ui.html" as ui %}
 <a class="skip" href="#main">Skip to content</a>
 <nav class="side" aria-label="Main">
 <a class="brand" href="/"><img src="/static/logo.svg" alt="" width="34" height="34">Fourwalls</a>
+<form method="post" action="/hide"><input type="hidden" name="back" value="{{ request.url.path ~ ('?' ~ request.url.query if request.url.query) if request.method == 'GET' else '/' }}"><button name="on" value="{{ '' if hide else '1' }}">{{ ui.icon('eye') }}<span>{{ 'Show amounts' if hide else 'Hide amounts' }}</span></button></form>
 {% set here = request.url.path %}
-{% for url, name, ic in [('/', 'Overview', 'web'), ('/import', 'Import', 'thread'), ('/transactions', 'Transactions', 'strands'), ('/spending', 'Spending', 'shooter'), ('/cash', 'Cash', 'note'), ('/messages', 'Bank messages', 'bubble'), ('/investments', 'Investments', 'swing'), ('/net-worth', 'Net worth', 'anchor'), ('/plan', 'Plan', 'aim'), ('/business', 'Business', 'case'), ('/salaries', 'Salaries and TDS', 'note'), ('/tax', 'Tax', 'mallet'), ('/charges', 'Charges and forex', 'globe'), ('/people', 'People and accounts', 'mask'), ('/attention', 'Needs attention', 'sense'), ('/backup', 'Backup', 'cocoon'), ('/devices', 'Phones and devices', 'signal'), ('/settings', 'Settings', 'gear')] if (url in ('/import', '/transactions', '/spending', '/cash') if only else mac or url not in ('/backup', '/devices', '/settings')) %}
+{% for url, name, ic in [('/', 'Overview', 'web'), ('/ask', 'Ask', 'ask'), ('/import', 'Import', 'thread'), ('/transactions', 'Transactions', 'strands'), ('/spending', 'Spending', 'shooter'), ('/cash', 'Cash', 'note'), ('/messages', 'Bank messages', 'bubble'), ('/investments', 'Investments', 'swing'), ('/net-worth', 'Net worth', 'anchor'), ('/plan', 'Plan', 'aim'), ('/business', 'Business', 'case'), ('/salaries', 'Salaries and TDS', 'note'), ('/tax', 'Tax', 'mallet'), ('/charges', 'Charges and forex', 'globe'), ('/people', 'People and accounts', 'mask'), ('/attention', 'Needs attention', 'sense'), ('/backup', 'Backup', 'cocoon'), ('/devices', 'Phones and devices', 'signal'), ('/settings', 'Settings', 'gear')] if (url in ('/import', '/transactions', '/spending', '/cash') if only else mac or url not in ('/backup', '/devices', '/settings')) %}
 <a href="{{ url }}" {{ 'aria-current=page' if (here == url or (url != '/' and here.startswith(url))) }}>{{ ui.icon(ic) }}<span>{{ name }}</span>{% if url == '/attention' and n_attention %}<b>{{ n_attention }}</b>{% elif url == '/import' and n_pending %}<b>{{ n_pending }}</b>{% endif %}</a>
 {% endfor %}
 </nav>
-<main id="main">{% block main %}{% endblock %}</main>
+<main id="main">{% if whole is defined %}<p class="hint" role="note">Amounts are hidden.{% if whole %} 100% is {{ whole }}.{% endif %}</p>{% endif %}{% block main %}{% endblock %}</main>
 {% endblock %}
 <div id="tip" role="status" hidden></div>
 </body></html>

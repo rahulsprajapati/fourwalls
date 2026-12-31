@@ -38,7 +38,7 @@ Values are as of each file's date. Fourwalls never looks up prices online. For d
 
 The Tax page works out each person's and HUF's income tax for April 2026 to March 2027, and how much advance tax to pay by each date. A business is taxed with its owner.
 
-1. Confirm business costs on the Business page. Only confirmed ones count.
+1. Confirm business costs on the Business page. It lists the usual kinds, such as internet, phone, software and office rent, with the payments that look like each. Give the share that was for work. For a kind it did not find, type who you paid and choose the payments. Only confirmed ones count.
 2. On the Tax page, enter yearly salary before tax and the TDS on it, because the bank shows only net pay.
 3. Say which income tax payments were advance tax for this year. On "Salaries and TDS", mark what you paid each employee, and divide a TDS payment between them.
 4. Add anything no statement shows, such as TDS on fees, old losses or property gains.
@@ -61,6 +61,18 @@ The reader's whole code is `fourwalls/reader/main.swift`. It has no network acce
 Payments that no rule recognises are left in "Other". Open Transactions and choose "Suggest categories". Fourwalls first looks at how you sorted similar payments, then asks the AI model built into macOS. Nothing is saved until you tick it, and what you save is used for the next suggestions.
 
 This needs macOS 26 or later with Apple Intelligence turned on, and Apple's Command Line Tools. The model runs on this Mac: `fourwalls/reader/suggest.swift` uses only the on-device model and is started with its network access blocked. It gets the name of the payee and a few of your similar past choices, never amounts, dates or account numbers. It never adds up money.
+
+## Hide amounts
+
+"Hide amounts" in the menu turns every amount into a percentage, for example of what was earned in that month. The top of each page says what 100% is. Account numbers, units and foreign amounts become dots. So does everything on the Tax page, because tax rates are public and a percentage would give the income away. Names, dates and descriptions stay. Each device has its own switch, and it stays on until you turn it off.
+
+It protects against people who see your screen, not against someone who can use the device: a box you click into shows its number, and receipts and the Excel file are unchanged. Anyone who knows one real amount can work out the others.
+
+## Ask
+
+Open "Ask" and type a question such as "How much did we spend on food last month?". The AI model built into macOS picks the topic and the category from a fixed list, on this Mac, with network access blocked. It sees only your question, never your transactions. Fourwalls reads the names and dates itself and does the sums, so the AI cannot invent a figure.
+
+The AI misunderstands about one question in four, so each answer says what it covers, and you can correct the topic, period, person or category below it. It answers for one month, one year or all time, and gives no advice. Without Apple Intelligence you can still choose the topic yourself.
 
 ## Phones and other devices
 

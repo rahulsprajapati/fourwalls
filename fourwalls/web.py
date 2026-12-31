@@ -15,9 +15,10 @@ from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from jinja2 import pass_context
 from starlette.formparsers import MultiPartParser
 
-from . import desktop, export, invest, ledger, messages, net, plan, readers, remind, reports, suggest, tax, template
+from . import ask, costs, desktop, export, hide, invest, ledger, messages, net, plan, readers, remind, reports, suggest, tax, template
 from .db import MIN_PASSPHRASE, Store, WrongPassphrase
 from .parse import ROLE_LABELS, empty, is_investment, parse, parse_date, parse_deel, rupees, says_empty, signature, to_paise
 
@@ -29,10 +30,11 @@ TYPES = {"savings": "Savings", "current": "Current", "card": "Credit card", "cas
 
 # What a paired device may open. A person's device gets only this list; every other page is refused.
 PERSON = {"GET": r"/|/import|/import/([0-9a-f]+(/map|/page/\d+)?|reading)|/transactions|/tx/\d+|/spending|/cash|/receipt/\d+|/statements/\d+",
-          "POST": r"/import|/import/[0-9a-f]+/(password|columns|kind|empty|map|save|discard)|/statements/(undo|\d+(/undo)?)|/cash|/cash/count|/cash/\d+/delete"}
+          "POST": r"/hide|/import|/import/[0-9a-f]+/(password|columns|kind|empty|map|save|discard)|/statements/(undo|\d+(/undo)?)|/cash|/cash/count|/cash/\d+/delete"}
 # Never from another device, not even an admin's
 MAC_ONLY = r"/((setup|unlock|restore|backup|settings|devices)(/.*)?|messages/(build|show|on|off|fetch|forget))"
 BUDGET = ledger.CATEGORIES[:ledger.CATEGORIES.index("Salary")]  # the ones money is spent on
+PLAIN = {"backup.html", "devices.html", "pair.html", "settings.html", "setup.html", "unlock.html"}  # no amounts here, but codes and file names that must stay readable
 MAX_UPLOAD = 100 * 1024 * 1024
 MAX_WAITING = 40  # uploads held in memory until they are saved
 MAP_PAGES = 3  # shown for pointing at data; the columns then apply to every page
@@ -40,6 +42,12 @@ MAP_PAGES = 3  # shown for pointing at data; the columns then apply to every pag
 
 def money(p, sign=True):
     return "" if p is None else ("-" if sign and p < 0 else "") + "₹" + rupees(p, sign=False)
+
+
+@pass_context
+def units(context, qty):
+    """Units times today's price would give the amount away."""
+    return hide.DOTS if context.get("hide") else invest.show(qty)
 
 
 def day(s):
@@ -217,7 +225,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     app.state.lan_app, lan = lan_app, net.Lan(lan_app, lan_port)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     pages = Jinja2Templates(directory=HERE / "templates")
-    pages.env.filters.update(money=money, day=day, month=month_name, units=invest.show, price=plan.show_price)
+    pages.env.filters.update(money=money, day=day, month=month_name, units=units, price=plan.show_price)
     pages.env.globals.update(TYPES=TYPES, KINDS=ledger.KINDS, CATEGORIES=ledger.CATEGORIES)
 
     # All handlers are async and never await while using the database, so requests take turns on the one connection.
@@ -243,7 +251,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         if d["seen"] != date.today().isoformat():
             store.c.execute("UPDATE devices SET seen=? WHERE id=?", (date.today().isoformat(), d["id"]))
             store.c.commit()
-        request.state.only, request.state.paired = d["person"], True
+        request.state.only, request.state.paired, request.state.device = d["person"], True, d["id"]
         if path == "/pair":
             return RedirectResponse("/", 303)
         if re.fullmatch(MAC_ONLY, path) or (d["entity_id"] and not re.fullmatch(PERSON[request.method], path)):
@@ -296,10 +304,21 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     def page(request, name, status=200, **data):
         lan, only = getattr(request.state, "lan", False), getattr(request.state, "only", None)
         data.update(only=only, mac=not lan)
+        whole = data.pop("whole", None)
         if store.c and (not lan or getattr(request.state, "paired", False)):
+            data["hide"] = store.get(hide_key(request)) == "1"
             data.setdefault("n_attention", 0 if only else len(reports.attention(store.c)))
             data.setdefault("n_pending", len(waiting(only)))
-        return pages.TemplateResponse(request, name, data, status_code=status)
+        if not data.get("hide") or name in PLAIN:
+            return pages.TemplateResponse(request, name, data, status_code=status)
+        amount, data["whole"] = whole or reports.usual_month(store.c, only)
+        if amount <= 0:
+            data["whole"] = ""
+        return HTMLResponse(hide.hide(pages.get_template(name).render(request=request, **data), amount), status)
+
+    def hide_key(request):
+        """Each device chooses for itself."""
+        return f"hide-{getattr(request.state, 'device', 'mac')}"
 
     def waiting(only):
         return {k: up for k, up in pending.items() if up["by"] == only}
@@ -384,6 +403,11 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             keys.set("passphrase", passphrase)
         return go("/")
 
+    @app.post("/hide")
+    async def hide_amounts(request: Request, on: str = Form(""), back: str = Form("/")):
+        store.set(hide_key(request), "1" if on else "0")
+        return RedirectResponse(back if re.match(r"/(?![/\\])", back) else "/", 303)
+
     # ---------- overview ----------
 
     @app.get("/")
@@ -396,8 +420,9 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         who, acc = number(owner), number(account)
         # All time is shown year by year, a year month by month, and a single month beside the latest twelve
         flow = sorted({"fy" + reports.fy_start(date.fromisoformat(x + "-01"))[:4] for x in months}) if month == "all" else months[-12:] if "-" in month else within(months, (start, end))
-        return page(request, "home.html", month=month, offer=offer,
-                    s=reports.summary(c, start, end, who, acc), groups=reports.overview(c, start, end), flow=reports.cashflow(c, flow, who, acc),
+        s = reports.summary(c, start, end, who, acc)
+        return page(request, "home.html", month=month, offer=offer, whole=(s["income"], "what was earned in the time you chose") if s["income"] > 0 else None,
+                    s=s, groups=reports.overview(c, start, end), flow=reports.cashflow(c, flow, who, acc),
                     owners=ledger.owners(c), accounts=reports.accounts(c), who=who, acc=acc, missing=reports.missing(c), dues=reports.dues(c),
                     unconfirmed=c.execute("SELECT count(*) FROM v WHERE msg_id IS NOT NULL AND date BETWEEN ? AND ?", (start, end)).fetchone()[0],
                     unaccounted=sum(w["unaccounted"] for w in reports.wallets(c, start, end)), empty=not c.execute("SELECT 1 FROM tx").fetchone())
@@ -786,6 +811,34 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         return page(request, "transactions.html", rows=rows, m=month, offer=offer, **lists(only),
                     unsorted=0 if only else len(suggest.unsorted(store.c)), f=dict(owner=number(owner), account=number(account), kind=kind, category=category, q=q))
 
+    @app.get("/ask")
+    async def ask_page(request: Request, q: str = "", what: str = "", m: str = "", owner: str = "", category: str = "", to: str = "", odd: str = "", note: str = ""):
+        c, who = store.c, number(owner)
+        m, span, offer = pick_period(m, months_with_data(), "fy" + reports.fy_start(date.today())[:4])
+        what, category = what if what in ask.TOPICS else "", category if category in ask.CATEGORIES else ""
+        category, to = category if what in ("spent", "biggest") else "", to.strip()[:80] if what in ask.KINDS else ""
+        owners = ledger.owners(c)
+        name = next((o["name"] for o in owners if o["id"] == who), "")
+        found = ask.answer(c, what, *span, who if name else None, category, to) if what and what not in ask.ONLY_PAGE else None
+        unsorted = ask.answer(c, what, *span, who if name else None, "Other")["n"] if found and category and category != "Other" else 0
+        path = ask.TOPICS[what][3] if what else ""
+        words = to.split()  # the Transactions page searches for one run of letters, so only a single word can be passed on
+        if what in ("spent", "biggest", "earned") and (category or to or what != "spent") and len(words) < 2:
+            more = "/transactions?" + urlencode({"m": m, "owner": who or "", "category": category, "q": to, "kind": "income" if what == "earned" else ""})
+        else:
+            more = path + "?" + urlencode({"m": m, "owner": who or ""})
+        return page(request, "ask.html", f=dict(q=q, what=what, m=m, owner=who, category=category, to=to, odd=odd), a=found, unsorted=unsorted, whose=name, more=more, topics=ask.TOPICS, now=ask.NOW, categories=ask.CATEGORIES,
+                    page_name={"/net-worth": "Net worth", "/plan": "Plan", "/tax": "Tax", "/investments": "Investments", "/salaries": "Salaries and TDS"}.get(path, ""), owners=owners, offer=offer, missing=reports.missing(c) if found else [],
+                    note="The AI did not answer. Choose a topic below instead. It needs macOS 26 or later with Apple Intelligence turned on." if note else "")
+
+    @app.post("/ask")
+    async def ask_question(q: str = Form("")):
+        u = ask.understand(store.c, q)
+        try:
+            return go("/ask", **ask.settle(u, await asyncio.to_thread(suggest.pick, u["asked"], True)))
+        except ValueError:
+            return go("/ask", q=u["q"], m=u["m"], note="ai")
+
     @app.get("/suggestions")
     async def suggestions(request: Request, next: str = "", saved: str = ""):
         """Each visit with `next` asks the AI about a few payees; the page then asks for more by itself."""
@@ -872,16 +925,19 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             raise ValueError("The end date is before the start date.")
         over, cats = reports.spending(store.c, start, end, by, number(owner), number(account), part, only)
         label = {"day": lambda p: day(p)[:-5], "week": lambda p: "Week of " + day(p)[:-5], "month": month_name, "year": str}[by]
-        return page(request, "spending.html", over=[(label(p), v) for p, v in over], cats=cats, total=sum(v for _, v in cats), m="" if chosen == "custom" else chosen, offer=offer, by=by, start=start, end=end, part=part, **lists(only),
+        return page(request, "spending.html", over=[(label(p), v) for p, v in over], cats=cats, total=(total := sum(v for _, v in cats)), whole=(total, "all the spending shown here") if total > 0 else None, m="" if chosen == "custom" else chosen, offer=offer, by=by, start=start, end=end, part=part, **lists(only),
                     who=number(owner), acc=number(account), days=(date.fromisoformat(end) - date.fromisoformat(start)).days + 1)
 
     @app.get("/business")
-    async def business(request: Request, m: str = ""):
+    async def business(request: Request, m: str = "", said: str = ""):
         c = store.c
         m, span, offer = pick_period(m, months_with_data(), "all")
         waiting = c.execute("SELECT * FROM v WHERE biz_pct>0 AND biz_ok=0 AND msg_id IS NULL AND kind IN('expense','charge','refund') ORDER BY date DESC").fetchall()
         done = c.execute(f"SELECT category, -SUM({reports.BIZ}) AS total, count(*) AS n FROM v WHERE biz_pct>0 AND biz_ok=1 AND msg_id IS NULL AND kind IN('expense','charge','refund') AND date BETWEEN ? AND ? GROUP BY 1 ORDER BY 2 DESC", span).fetchall()
-        return page(request, "business.html", m=m, offer=offer, waiting=waiting, done=done, rules=c.execute("SELECT * FROM rules ORDER BY pattern").fetchall())
+        types = costs.checklist(c, *span)
+        listed = {i for e in types or [] for g in e["found"] for i in g["ids"]}
+        waiting = [t for t in waiting if t["id"] not in listed]
+        return page(request, "business.html", types=types, names=costs.names(c) if types else [], said=said if re.fullmatch(r"\d+ (business|personal)", said) else "", m=m, offer=offer, waiting=waiting, done=done, rules=c.execute("SELECT * FROM rules ORDER BY pattern").fetchall())
 
     @app.post("/business")
     async def confirm(request: Request):
@@ -893,6 +949,26 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         store.c.executemany("UPDATE tx SET biz_pct=?, biz_ok=1, src='user' WHERE id=? AND statement_id IS NOT NULL", [(pct, i) for i in ids])
         store.c.commit()
         return go("/business")
+
+    @app.get("/business/find")
+    async def find_cost(request: Request, type: str = "", q: str = "", m: str = "all"):
+        if type not in costs.KEYS:
+            raise ValueError("Choose a type of cost on the Business page.")
+        m, span, _ = pick_period(m, months_with_data(), "all")
+        share = next((e["share"] for e in costs.checklist(store.c, *span) or [] if e["key"] == type), None)
+        return page(request, "find.html", type=costs.KEYS[type], q=q, m=m, share=share, rows=costs.find(store.c, q, *span), names=costs.names(store.c))
+
+    @app.post("/business/type")
+    async def confirm_type(request: Request):
+        form = await request.form()
+        ids = [number(i) for x in form.getlist("id") for i in x.split(",")]
+        if not ids:
+            raise ValueError("Tick at least one payment.")
+        share = number(form.get("share")) or 0
+        if form.get("do") == "business" and not share:
+            raise ValueError("Enter the business share as a number from 1 to 100. For a bill that is half work, enter 50.")
+        n = costs.confirm(store.c, ids, form.get("type"), share if form.get("do") == "business" else 0)
+        return go("/business", m=form.get("m", "all"), said=f"{n} {'business' if form.get('do') == 'business' else 'personal'}")
 
     @app.get("/salaries")
     async def salaries(request: Request, m: str = ""):
@@ -1139,9 +1215,10 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         sql, args = reports.scope(who)
         known = [p for p in held if p["gain"] is not None]
         plans = mine(invest.sips(c), who)
-        return page(request, "investments.html", held=held, sales=shown, years=years, year=year, who=who, owners=ledger.owners(c), ASSETS=invest.ASSETS, TERMS=invest.TERMS,
+        value = sum(p["value"] or 0 for p in held)
+        return page(request, "investments.html", whole=(value, "everything held now") if value > 0 else None, held=held, sales=shown, years=years, year=year, who=who, owners=ledger.owners(c), ASSETS=invest.ASSETS, TERMS=invest.TERMS,
                     by_term=[(k, sum(s["gain"] for s in shown if s["term"] == k)) for k in ("long", "short", "day") if any(s["term"] == k for s in shown)],
-                    split=[(k, v) for k in invest.ASSETS if (v := sum(p["value"] or 0 for p in held if p["asset"] == k))], value=sum(p["value"] or 0 for p in held),
+                    split=[(k, v) for k in invest.ASSETS if (v := sum(p["value"] or 0 for p in held if p["asset"] == k))], value=value,
                     cost=sum(p["cost"] for p in known), gain=sum(p["gain"] for p in known), partial=len(known) < len(held), sips=plans, monthly=sum(s["amount"] for s in plans if s["state"] not in ("ended", "missed")),
                     gold=[t for t in invest.gold_waiting(c) if not who or who in (t["owner"], t["root"])], gold_price=store.get("gold_price"), gold_on=store.get("gold_on"), today=date.today().isoformat(),
                     put_in=c.execute(f"SELECT category, -SUM(amount) FROM v WHERE kind='investment' AND date BETWEEN ? AND ?{sql} GROUP BY 1 ORDER BY 2 DESC", (start, end, *args)).fetchall(),
@@ -1176,7 +1253,8 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     @app.get("/net-worth")
     async def net_worth(request: Request):
         rows, unknown = invest.net_worth(store.c, current_holdings())
-        return page(request, "networth.html", rows=rows, unknown=unknown, banks=reports.bank_balances(store.c), total=sum(r["total"] for r in rows), owners=ledger.owners(store.c), others=invest.others(store.c), today=date.today().isoformat(),
+        total = sum(r["total"] for r in rows)
+        return page(request, "networth.html", whole=(total, "the net worth of the family") if total > 0 else None, rows=rows, unknown=unknown, banks=reports.bank_balances(store.c), total=total, owners=ledger.owners(store.c), others=invest.others(store.c), today=date.today().isoformat(),
                     parts=[(k, l, sum(r[k] for r in rows)) for k, l in (("bank", "Bank balances"), ("cash", "Cash"), ("invested", "Investments"), ("other", "Other assets"), ("cards", "Card bills owed"), ("loans", "Loans"))])
 
     @app.post("/net-worth")
@@ -1218,7 +1296,8 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         c, everyone, now = store.c, tax.taxpayers(store.c), reports.fy_start(date.today())[:4]
         fy = fy if fy in tax.RULES else now if now in tax.RULES else max(tax.RULES)
         who = number(who) if number(who) in {o["id"] for o in everyone} else next((o["id"] for o in everyone), None)
-        return page(request, "tax.html", everyone=everyone, who=who, fy=fy, years=sorted(tax.RULES, reverse=True), f=(f := tax.view(c, who, fy) if who else None), free=tax.tax_free_left(c, f) if f and now == fy else None, ITEMS=tax.ITEMS, TERMS=invest.TERMS,
+        # No percentages: tax as a share of income gives the income away, because the rates are public
+        return page(request, "tax.html", whole=(0, ""), everyone=everyone, who=who, fy=fy, years=sorted(tax.RULES, reverse=True), f=(f := tax.view(c, who, fy) if who else None), free=tax.tax_free_left(c, f) if f and now == fy else None, ITEMS=tax.ITEMS, TERMS=invest.TERMS,
                     current=now == fy, start=f"{fy}-04-01", end=f"{int(fy) + 1}-03-31", today=min(date.today().isoformat(), f"{int(fy) + 1}-03-31"))
 
     @app.get("/tax/export")

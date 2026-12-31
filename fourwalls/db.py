@@ -8,7 +8,7 @@ from pathlib import Path
 
 import sqlcipher3
 
-VERSION = 13
+VERSION = 14
 MIN_PASSPHRASE = 10
 SCHEMA = """
 CREATE TABLE entities(id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN('person','business','huf')),
@@ -89,6 +89,8 @@ ALTER TABLE tx ADD COLUMN pos REAL;
 """, 13: """
 ALTER TABLE tx ADD COLUMN markup INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tx ADD COLUMN markup_gst INTEGER NOT NULL DEFAULT 0;
+""", 14: """
+ALTER TABLE tx ADD COLUMN biz_type TEXT NOT NULL DEFAULT '';
 """}  # `v` leaves out employees, so nothing adds them up by accident; `every` is only for showing one person or one transaction
 
 

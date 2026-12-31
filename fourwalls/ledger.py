@@ -69,7 +69,7 @@ IN = [
 
 def classify(desc, amount, acct_type, rules=()):
     """(kind, category, biz_pct or None)"""
-    d = desc.upper()
+    d = re.sub(r"@\w+", " ", desc.upper())  # "x@airtel" is a payment app, not a phone bill
     if foreign(desc)[0]:
         d = re.sub(r"\(.*?\)", "", d)  # "(0% markup)" describes a purchase, it is not a fee
     for r in rules:
@@ -268,8 +268,8 @@ def _hand_over(c, t):
     """Before a transaction is deleted: its first copy from another statement takes its place, with any edits made."""
     copies = [r["id"] for r in c.execute("SELECT id FROM tx WHERE dup_of=? AND statement_id<>? ORDER BY id", (t["id"], t["statement_id"]))]
     if copies:
-        c.execute("UPDATE tx SET dup_of=NULL, kind=?, category=?, src=?, biz_pct=?, biz_ok=?, note=?, include_tax=?, tax_fy=?, tax_fee=? WHERE id=?",
-                  (t["kind"], t["category"], t["src"], t["biz_pct"], t["biz_ok"], t["note"], t["include_tax"], t["tax_fy"], t["tax_fee"], copies[0]))
+        c.execute("UPDATE tx SET dup_of=NULL, kind=?, category=?, src=?, biz_pct=?, biz_ok=?, biz_type=?, note=?, include_tax=?, tax_fy=?, tax_fee=? WHERE id=?",
+                  (t["kind"], t["category"], t["src"], t["biz_pct"], t["biz_ok"], t["biz_type"], t["note"], t["include_tax"], t["tax_fy"], t["tax_fee"], copies[0]))
         c.execute("UPDATE shares SET tx_id=? WHERE tx_id=?", (copies[0], t["id"]))
         c.executemany("UPDATE tx SET dup_of=? WHERE id=?", [(copies[0], x) for x in copies[1:]])
 

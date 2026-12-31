@@ -416,3 +416,10 @@ def test_restart_keeps_the_private_link(tmp_path):
     finally:
         p.terminate()
         p.wait(10)
+
+
+def test_each_device_chooses(app):
+    d = paired(app, app.state.ids["kavya"])
+    assert "Show amounts" in d.post("/hide", data={"on": "1", "back": "/spending"}).text
+    assert "Show amounts" in d.get("/transactions").text
+    assert [r[0] for r in app.state.store.c.execute("SELECT key FROM settings WHERE key LIKE 'hide-%'")] == ["hide-1"]

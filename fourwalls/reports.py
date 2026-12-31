@@ -57,6 +57,14 @@ def summary(c, start, end, owner=None, account=None):
     return d
 
 
+def usual_month(c, only=None):
+    """What a month brings in on average, or takes out if nothing was earned. (paise, which of the two)"""
+    sql, args = scope(only=only)
+    r = c.execute(f"SELECT SUM(CASE WHEN kind='income' THEN amount END), -SUM(CASE WHEN amount<0 THEN amount END), MIN(date), MAX(date) FROM {view(only)} WHERE 1{sql}", args).fetchone()
+    n = len(_periods(r[2], r[3], "month")) if r[2] else 1
+    return ((r[0] or 0) // n, "the earnings of an average month") if (r[0] or 0) > 0 else ((r[1] or 0) // n, "the payments of an average month")
+
+
 def balance(c, acc, end):
     if acc["type"] == "cash":
         return c.execute("SELECT COALESCE(SUM(amount),0) FROM v WHERE account_id=? AND date<=?", (acc["id"], end)).fetchone()[0]
@@ -391,7 +399,7 @@ def attention(c):
     for t in c.execute("SELECT a.*, b.owner_name AS other FROM v a JOIN v b ON b.id=a.pair WHERE a.amount<0 AND a.src<>'mirror' AND b.src<>'mirror' AND (a.owner_kind='huf')<>(b.owner_kind='huf')").fetchall():
         add(f"huf-transfer-{t['id']}", f"₹{rupees(-t['amount'])} moved from {t['owner_name']} to {t['other']}", "Money between a person and an HUF can have tax effects. Ask your CA.", f"/tx/{t['id']}")
     for r in cash_tax(c, "0000", "9999")[1]:
-        add(f"cash-limit-{r['id']}", f"Cash to {r['payee']} on {_day(r['date'])} is over ₹10,000", "Business cash payments above ₹10,000 to one person in a day are normally not deductible, so this is left out of tax.", "/cash")
+        add(f"cash-limit-{r['id']}", f"Cash to {r['payee']} on {_day(r['date'])} is over ₹\u206010,000", "Business cash payments above ₹\u206010,000 to one person in a day are normally not deductible, so this is left out of tax.", "/cash")
     for a in accounts(c):
         if a["type"] == "cash":
             bal = 0

@@ -1,3 +1,4 @@
+const rupees = p => document.body.classList.contains('veiled') ? '•••' : '₹' + (Math.abs(p) / 100).toLocaleString('en-IN', { minimumFractionDigits: p % 100 ? 2 : 0 });
 document.querySelectorAll('form[data-auto]').forEach(f => {
   f.querySelectorAll('select').forEach(s => s.addEventListener('change', () => f.requestSubmit()));
   f.querySelectorAll('input[type=date]').forEach(d => d.addEventListener('input', () => { if (f.elements.m) f.elements.m.value = ''; }));
@@ -77,8 +78,8 @@ document.querySelectorAll('form[data-divide]').forEach(f => {
   const parts = [...f.querySelectorAll('[name^=to_]')], out = f.querySelector('[data-left]'), whole = f.elements.whole;
   if (!out) return;
   const show = () => {
-    const left = +f.dataset.divide - parts.reduce((n, p) => n + Math.round((parseFloat(p.value.replace(/,/g, '')) || 0) * 100), 0), rs = (Math.abs(left) / 100).toLocaleString('en-IN');
-    out.textContent = parts.some(p => p.value) ? (left > 0 ? `₹${rs} left to divide` : left < 0 ? `₹${rs} too much` : 'All of it is divided') : '';
+    const left = +f.dataset.divide - parts.reduce((n, p) => n + Math.round((parseFloat(p.value.replace(/,/g, '')) || 0) * 100), 0), rs = rupees(left);
+    out.textContent = parts.some(p => p.value) ? (left > 0 ? `${rs} left to divide` : left < 0 ? `${rs} too much` : 'All of it is divided') : '';
   };
   parts.forEach(p => p.addEventListener('input', () => { if (whole) whole.value = ''; show(); }));
   if (whole) whole.addEventListener('change', () => { if (whole.value) parts.forEach(p => { p.value = ''; }); show(); });
@@ -93,8 +94,8 @@ document.querySelectorAll('[data-same]').forEach(b => b.addEventListener('click'
 document.querySelectorAll('form[data-tax]').forEach(f => {
   const tax = f.elements.tax, out = f.querySelector('[data-left]');
   const show = () => {
-    const rest = +f.dataset.tax - Math.round((parseFloat(tax.value.replace(/,/g, '')) || 0) * 100), rs = (Math.abs(rest) / 100).toLocaleString('en-IN', {minimumFractionDigits: rest % 100 ? 2 : 0});
-    out.textContent = !tax.value.trim() || !rest ? 'Paid by card? Enter only the tax here.' : rest > 0 ? `₹${rs} is counted as charges` : `₹${rs} more than the payment`;
+    const rest = +f.dataset.tax - Math.round((parseFloat(tax.value.replace(/,/g, '')) || 0) * 100), rs = rupees(rest);
+    out.textContent = !tax.value.trim() || !rest ? 'Paid by card? Enter only the tax here.' : rest > 0 ? `${rs} is counted as charges` : `${rs} more than the payment`;
   };
   tax.addEventListener('input', show);
   show();

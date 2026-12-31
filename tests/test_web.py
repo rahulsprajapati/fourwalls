@@ -9,7 +9,7 @@ from fourwalls.db import WrongPassphrase, verify
 from fourwalls.web import create_app
 
 BASE = "http://127.0.0.1:8484"
-PAGES = ["/", "/import", "/transactions", "/transactions?m=all&q=a%25'", "/spending", "/spending?by=week", "/spending?by=month", "/spending?by=year&part=personal", "/cash", "/business", "/charges", "/people", "/attention", "/backup", "/plan", "/tax"]
+PAGES = ["/", "/import", "/transactions", "/transactions?m=all&q=a%25'", "/spending", "/spending?by=week", "/spending?by=month", "/spending?by=year&part=personal", "/cash", "/business", "/charges", "/people", "/attention", "/backup", "/plan", "/tax", "/ask"]
 
 
 @pytest.fixture

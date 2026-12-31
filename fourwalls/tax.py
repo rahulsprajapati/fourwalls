@@ -235,7 +235,7 @@ def facts(c, who, fy, today=None):
     if o["kind"] == "huf" and any(income("Salary")(r) for r in book["rows"]):
         f["warn"].append(("This HUF receives \"salary\". Pay for a member's own work is normally that member's income. Choose below who it belongs to, after asking your CA.", "#details"))
     if p["method"] == "presumptive" and not f["presumptive"]:
-        f["warn"].append(("The 50% method is not available: it is only for people, with receipts up to ₹50 lakh, or ₹75 lakh when at most 5% is cash. Actual profit is used.", "#details"))
+        f["warn"].append(("The 50% method is not available: it is only for people, with receipts up to ₹\u206050 lakh, or ₹\u206075 lakh when at most 5% is cash. Actual profit is used.", "#details"))
     return f
 
 

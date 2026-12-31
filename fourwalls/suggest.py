@@ -92,9 +92,14 @@ def build():
 
 def ask(groups):
     """The model's category for each group, or None where it is not sure."""
-    items = [{"id": i, "prompt": g["prompt"]} for i, g in enumerate(groups)]
+    return [x if x in CHOICES else None for x in pick([(RULES, [*CHOICES, UNSURE], g["prompt"]) for g in groups])]
+
+
+def pick(questions, text=False):
+    """The model's answer to each (instructions, choices, question), always one of its choices, or None."""
+    items = [{"id": i, "instructions": rules, "choices": choices, "prompt": q, "text": text} for i, (rules, choices, q) in enumerate(questions)]
     try:
-        r = subprocess.run([*OFFLINE, str(build())], input=json.dumps({"instructions": RULES, "choices": [*CHOICES, UNSURE], "items": items}), capture_output=True, text=True, timeout=120)
+        r = subprocess.run([*OFFLINE, str(build())], input=json.dumps({"items": items}), capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired as e:
         raise ValueError("The AI took too long to answer.") from e
     rows = [json.loads(x) for x in r.stdout.splitlines() if x.startswith("{")]
@@ -102,8 +107,8 @@ def ask(groups):
         raise ValueError("The AI is not ready on this Mac. Turn on Apple Intelligence in System Settings, wait for it to download, and try again.")
     if len(rows) < len(items):
         raise ValueError("The AI stopped before it finished.")
-    said = {x["id"]: x.get("category") for x in rows}
-    return [said.get(i) if said.get(i) in CHOICES else None for i in range(len(groups))]
+    said = {x["id"]: x.get("answer") for x in rows}
+    return [next((k for k in i["choices"] if k.lower() == (said.get(i["id"]) or "").strip(" .\n").lower()), None) for i in items]
 
 
 def accept(c, ids, category):

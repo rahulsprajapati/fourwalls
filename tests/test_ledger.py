@@ -128,6 +128,11 @@ def test_rule_applies_to_all_but_not_hand_edits(family):
         ledger.edit(c, t["id"], "expense", "Office", 100, remember="not there")
 
 
+def test_a_upi_handle_is_not_who_was_paid():
+    assert ledger.classify("UPI-TASTY THALI-meena@airtel", -100, "savings")[1] == "Other"
+    assert ledger.classify("UPI-AIRTEL-airtel@ybl", -100, "savings")[1] == "Utilities"
+
+
 def test_business_is_only_suggested(family):
     t = one(family.c, "%CLOUD HOSTING%")
     assert (t["biz_pct"], t["biz_ok"]) == (100, 0)
@@ -164,7 +169,7 @@ def test_ten_thousand_rule(family, parts, allowed):
     for i, p in enumerate(parts):
         ledger.add_cash(c, who, "2026-11-20", p, "Repairs", "out", "Office", payee=["Ravi", " RAVI "][i], biz_pct=100, include_tax=True)
     assert reports.cash_tax(c, *NOV)[0] == allowed
-    assert any("over ₹10,000" in i["title"] for i in reports.attention(c)) == (allowed == 0)
+    assert any("over ₹\u206010,000" in i["title"] for i in reports.attention(c)) == (allowed == 0)
 
 
 def test_cash_tax_needs_business_and_payee(family):

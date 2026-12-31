@@ -72,7 +72,7 @@ def test_ai_that_is_not_ready(ready, monkeypatch):  # noqa: F811
     assert "not ready on this Mac" in t and "Could not tell" in t and "http-equiv" not in t
 
 
-@pytest.mark.parametrize("out,message", [('{"error":"x"}', "Apple Intelligence"), ('{"id":0,"category":"Food"}', "stopped"), ("", "stopped")])
+@pytest.mark.parametrize("out,message", [('{"error":"x"}', "Apple Intelligence"), ('{"id":0,"answer":"Food"}', "stopped"), ("", "stopped")])
 def test_answers_are_checked(monkeypatch, out, message):
     seen = []
     monkeypatch.setattr(suggest, "build", lambda: "helper")
@@ -80,7 +80,7 @@ def test_answers_are_checked(monkeypatch, out, message):
     with pytest.raises(ValueError, match=message):
         suggest.ask([{"prompt": "a"}, {"prompt": "b"}])
     assert "(deny network*)" in seen[0][2]
-    monkeypatch.setattr(suggest.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"id":0,"category":"Hack"}\n{"id":1,"problem":"x"}\n', ""))
+    monkeypatch.setattr(suggest.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, '{"id":0,"answer":"Hack"}\n{"id":1,"problem":"x"}\n', ""))
     assert suggest.ask([{"prompt": "a"}, {"prompt": "b"}]) == [None, None]
 
 
