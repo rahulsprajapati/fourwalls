@@ -37,7 +37,7 @@ def test_same_total_on_each_page(years, key, total):
 
 
 def test_overview_breakdown(years):
-    table = lambda key: re.findall(r'<tr><td><a href="/\?m=([^"&]+)', years.get(f"/?m={key}").text)
+    table = lambda key: re.findall(r'<tr><td><a href="/overview\?m=([^"&]+)', years.get(f"/?m={key}").text)
     assert table("all") == ["fy2026", "fy2025", "fy2024"]
     assert len(table("fy2025")) == 12 and table("2025")[0] == "2025-12"
 

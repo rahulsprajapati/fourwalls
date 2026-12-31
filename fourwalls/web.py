@@ -18,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from starlette.formparsers import MultiPartParser
 
-from . import ask, costs, desktop, export, hide, invest, ledger, loans, messages, net, plan, readers, remind, reports, suggest, tax, template
+from . import ask, costs, desktop, export, hide, home, invest, ledger, loans, messages, net, plan, readers, remind, reports, suggest, tax, template
 from .db import MIN_PASSPHRASE, Store, WrongPassphrase
 from .parse import ROLE_LABELS, empty, is_investment, parse, parse_date, parse_deel, rupees, says_empty, signature, to_paise
 
@@ -34,6 +34,14 @@ PERSON = {"GET": r"/|/import|/import/([0-9a-f]+(/map|/page/\d+)?|reading)|/trans
 # Never from another device, not even an admin's
 MAC_ONLY = r"/((setup|unlock|restore|backup|settings|devices)(/.*)?|messages/(build|show|on|off|fetch|forget))"
 BUDGET = ledger.CATEGORIES[:ledger.CATEGORIES.index("Salary")]  # the ones money is spent on
+# The pages behind "More": (title, [(address, name, icon, what it is for)])
+MORE = [("Look closer", [("/overview", "Month in detail", "web", "Every person, account and month"), ("/transactions", "All payments", "strands", "Find or correct one payment"), ("/ask", "Ask", "ask", "Type a question in plain words"),
+                         ("/cash", "Cash", "note", "ATM withdrawals and what you spent in cash"), ("/charges", "Bank charges", "globe", "Fees and foreign currency costs")]),
+        ("What you own and owe", [("/net-worth", "Net worth", "anchor", "Everything you own, minus what you owe"), ("/investments", "Investments", "swing", "Mutual funds, shares and gold"), ("/loans", "Loans", "house", "Home loans, business loans and EMIs"),
+                                  ("/plan", "Budgets and goals", "aim", "Set limits, save for something, see regular payments")]),
+        ("Tax and work", [("/tax", "Tax", "mallet", "How much tax you may owe, and when"), ("/business", "Work expenses", "case", "Costs that can lower your tax if you have a business"), ("/salaries", "Salaries and TDS", "note", "People you pay, and tax you hold back for them")]),
+        ("Set up", [("/people", "People and accounts", "mask", "Who is in the family and what belongs to whom"), ("/messages", "Bank messages", "bubble", "Read bank texts between statements"), ("/backup", "Backup", "cocoon", "Keep a safe copy of your data"),
+                    ("/devices", "Phones and devices", "signal", "Open Fourwalls on a phone at home"), ("/settings", "Settings", "gear", "Reminders, passphrase and restart")])]
 PLAIN = {"backup.html", "devices.html", "pair.html", "settings.html", "setup.html", "unlock.html"}  # no amounts here, but codes and file names that must stay readable
 MAX_UPLOAD = 100 * 1024 * 1024
 MAX_WAITING = 40  # uploads held in memory until they are saved
@@ -307,7 +315,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         whole = data.pop("whole", None)
         if store.c and (not lan or getattr(request.state, "paired", False)):
             data["hide"] = store.get(hide_key(request)) == "1"
-            data.setdefault("n_attention", 0 if only else len(reports.attention(store.c)))
+            data.setdefault("n_attention", 0 if only else len(home.todo(store.c)))
             data.setdefault("n_pending", len(waiting(only)))
         if not data.get("hide") or name in PLAIN:
             return pages.TemplateResponse(request, name, data, status_code=status)
@@ -411,28 +419,41 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     # ---------- overview ----------
 
     @app.get("/")
-    async def home(request: Request, m: str = "", owner: str = "", account: str = ""):
+    async def home_page(request: Request, m: str = "", owner: str = "", account: str = ""):
         if request.state.only:
             return go("/spending")
+        if m or owner or account:  # a bookmark from before Home was a page of its own
+            return go("/overview", m=m, owner=owner, account=account)
+        h, items = home.story(store.c), home.todo(store.c)
+        return page(request, "home.html", h=h, whole=(h["s"]["income"], "what was earned in that month") if h and h["s"]["income"] > 0 else None, soon=home.soon(store.c), todo=items, n_attention=len(items), today=date.today().isoformat())
+
+    @app.get("/more")
+    async def more(request: Request):
+        return page(request, "more.html", groups=MORE)
+
+    @app.get("/overview")
+    async def overview(request: Request, m: str = "", owner: str = "", account: str = ""):
         c = store.c
+        if not c.execute("SELECT 1 FROM tx").fetchone():
+            return go("/")
         months = months_with_data()
         month, (start, end), offer = pick_period(m, months)
         who, acc = number(owner), number(account)
         # All time is shown year by year, a year month by month, and a single month beside the latest twelve
         flow = sorted({"fy" + reports.fy_start(date.fromisoformat(x + "-01"))[:4] for x in months}) if month == "all" else months[-12:] if "-" in month else within(months, (start, end))
         s = reports.summary(c, start, end, who, acc)
-        return page(request, "home.html", month=month, offer=offer, whole=(s["income"], "what was earned in the time you chose") if s["income"] > 0 else None,
+        return page(request, "overview.html", month=month, offer=offer, whole=(s["income"], "what was earned in the time you chose") if s["income"] > 0 else None,
                     s=s, usual=None if acc else plan.usual(c, who), groups=reports.overview(c, start, end), flow=reports.cashflow(c, flow, who, acc),
                     owners=ledger.owners(c), accounts=reports.accounts(c), who=who, acc=acc, missing=reports.missing(c), dues=reports.dues(c),
                     unconfirmed=c.execute("SELECT count(*) FROM v WHERE msg_id IS NOT NULL AND date BETWEEN ? AND ?", (start, end)).fetchone()[0],
-                    unaccounted=sum(w["unaccounted"] for w in reports.wallets(c, start, end)), empty=not c.execute("SELECT 1 FROM tx").fetchone())
+                    unaccounted=sum(w["unaccounted"] for w in reports.wallets(c, start, end)))
 
     @app.post("/dues/{bill}/paid")
-    async def paid(bill: str, undo: str = Form("")):
+    async def paid(bill: str, undo: str = Form(""), back: str = Form("")):
         table = "messages" if bill.startswith("m") else "statements"
         store.c.execute(f"UPDATE {table} SET paid_on=? WHERE id=?", (None if undo else date.today().isoformat(), number(bill.removeprefix("m"))))
         store.c.commit()
-        return go("/")
+        return go("/overview" if back == "/overview" else "/")
 
     # ---------- import ----------
 
@@ -1086,7 +1107,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
 
     @app.get("/attention")
     async def attention(request: Request):
-        return page(request, "attention.html", items=reports.attention(store.c), missing=reports.missing(store.c))
+        return page(request, "attention.html", items=(items := home.todo(store.c)), n_attention=len(items), missing=reports.missing(store.c))
 
     @app.post("/attention")
     async def dismiss(key: str = Form()):

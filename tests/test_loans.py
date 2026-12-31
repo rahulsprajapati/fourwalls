@@ -55,7 +55,7 @@ def test_loans(family):
     # EMIs have their own line, and paying a loan off early is not a habit
     u = plan.usual(c, today=date(2026, 7, 9))
     assert (u["loans"], u["once"], u["business"]) == (40000_00 + 22500_00, round(200000_00 / 3), 7500_00) and u["income"] == 300000_00
-    assert u["left"] == u["income"] - u["business"] - u["loans"] - u["spent"] - u["once"] and "Loans and EMIs" in family.get("/").text
+    assert u["left"] == u["income"] - u["business"] - u["loans"] - u["spent"] - u["once"] and "Loans and EMIs" in family.get("/overview").text
     # Sorting one payment by hand stays, and removing the loan undoes the rest
     one = c.execute("SELECT id FROM v WHERE descr LIKE '%7788-06'").fetchone()[0]
     ledger.edit(c, one, "expense", "Shopping", 0)

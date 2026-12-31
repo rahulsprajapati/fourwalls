@@ -361,6 +361,13 @@ def _bill_messages(c, bills, today):
 
 # ---------- things to look at ----------
 
+def closed(c):
+    """{account: its last covered day} where the newest statement is over 100 days older than the family's newest. Probably no longer used."""
+    ends = {r[0]: r[1] for r in c.execute("SELECT account_id, MAX(end) FROM statements WHERE end IS NOT NULL GROUP BY 1")}
+    limit = (date.fromisoformat(max(ends.values())) - timedelta(days=100)).isoformat() if ends else ""
+    return {k: v for k, v in ends.items() if v < limit}
+
+
 def missing(c, today=None):
     """Months without a statement, from each account's first one to the last full month."""
     today = today or date.today()

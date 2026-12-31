@@ -1,2 +1,2 @@
-{% extends "base.html" %}{% block main %}<h1>That did not work</h1><p class="warn" role="alert">{{ message }}</p><p>Use your browser's Back button to return with what you typed, or go to the <a href="/">overview</a>.</p>{% endblock %}
+{% extends "base.html" %}{% block main %}<h1>That did not work</h1><p class="warn" role="alert">{{ message }}</p><p>Use your browser's Back button to return with what you typed, or go to <a href="/">Home</a>.</p>{% endblock %}
 {% block shell %}{% if n_pending is defined %}{{ super() }}{% else %}<main id="main" class="gate">{{ self.main() }}</main>{% endif %}{% endblock %}

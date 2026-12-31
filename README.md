@@ -62,9 +62,13 @@ Payments that no rule recognises are left in "Other". Open Transactions and choo
 
 This needs macOS 26 or later with Apple Intelligence turned on, and Apple's Command Line Tools. The model runs on this Mac: `fourwalls/reader/suggest.swift` uses only the on-device model and is started with its network access blocked. It gets the name of the payee and a few of your similar past choices, never amounts, dates or account numbers. It never adds up money.
 
+## Home
+
+Home tells you in plain words what the last finished month brought in, what was spent and what you kept, and whether that is more or less than usual. Below that are the biggest kinds of spending, what to pay soon, and up to three things to do next. The menu has five entries; everything else is under "More", with a line on what each page is for.
+
 ## A usual month
 
-The Overview shows what an average month brings in, where it goes and what is left, for the family or one person. It uses up to twelve finished months that have statements for every account. Large payments made only once are listed separately, so a new laptop does not look like a monthly habit.
+"Month in detail" shows what an average month brings in, where it goes and what is left, for the family or one person. It uses up to twelve finished months that have statements for every account. Large payments made only once are listed separately, so a new laptop does not look like a monthly habit.
 
 ## Loans
 
@@ -120,7 +124,7 @@ uv run pytest -q -n 6
 ## Plan and alerts
 
 - **Plan** shows recurring payments with their next date and price rises, monthly budgets, and goals with the amount needed each month.
-- **Needs attention** also flags price rises, possible double charges, unusually large payments and budgets that were passed. Alerts cover the last 90 days.
+- **To do** also flags price rises, possible double charges, unusually large payments and budgets that were passed. Alerts cover the last 90 days.
 - **Tax** shows how much of the yearly tax-free long-term gain is left, and saves an Excel file for your CA. That file is not encrypted.
 
 ## Limits

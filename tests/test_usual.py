@@ -14,7 +14,7 @@ def put(c, who, last4, first, last, rows):
 
 def test_usual_month(ready):  # noqa: F811
     c = ready.app_store.c
-    assert plan.usual(c, today=DAY) is None and "A usual month" not in ready.get("/").text
+    assert plan.usual(c, today=DAY) is None and "A usual month" not in ready.get("/overview").text
     me, wife = ledger.add_entity(c, "Asha Example", "person"), ledger.add_entity(c, "Ravi Sample", "person")
     mine = [(m, 5, "SALARY ACME", 90000 + (m == 7) * 3000) for m in (5, 6, 7, 8, 9)] + [(m, 7, "UPI-SWIGGY-s@ybl", -6000) for m in (5, 6, 7, 8, 9)] + [(m, 2, f"UPI-LANDLORD-{x} RENT", -30000) for m, x in ((6, "JUN"), (7, "JUL"), (8, "AUG"))]
     put(c, me, "1", date(2026, 5, 1), date(2026, 9, 9), mine + [(7, 20, "CROMA ELECTRONICS TV", -60000), (8, 9, "ZERODHA BROKING", -10000)])
@@ -31,7 +31,7 @@ def test_usual_month(ready):  # noqa: F811
     c.execute("UPDATE tx SET biz_pct=50, biz_ok=1 WHERE descr LIKE '%SWIGGY%'")
     v = plan.usual(c, today=DAY)
     assert (v["business"], v["spent"], v["left"]) == (3000_00, 33000_00, u["left"])
-    t = ready.get("/").text
+    t = ready.get("/overview").text
     assert "A usual month" in t and "Large one-off payments (1)" in t and "Too few months" not in t
 
 
@@ -42,7 +42,7 @@ def test_usual_month_with_little_to_go_on(ready):  # noqa: F811
     put(c, me, "2", date(2026, 1, 1), date(2026, 1, 31), [(1, 5, "UPI-SWIGGY", -100)])
     u = plan.usual(c, today=DAY)
     assert not u["complete"] and u["months"] == ["2026-01", "2026-07", "2026-08"]
-    assert "Too few months" in ready.get("/").text
+    assert "Too few months" in ready.get("/overview").text
     c.execute("DELETE FROM tx WHERE date<'2026-07-01'")
     c.execute("DELETE FROM statements WHERE start<'2026-07-01'")
     assert plan.usual(c, today=DAY)["payments"] == []  # two months cannot show what is unusual

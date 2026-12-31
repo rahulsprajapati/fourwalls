@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% import "ui.html" as ui %}{% block title %}More: Fourwalls{% endblock %}
+{% block main %}<h1>More</h1><p class="lead">You do not need these every day. Home tells you when one of them needs you.</p>
+{% for title, links in groups %}<section><h2>{{ title }}</h2><div class="more">{% for url, name, ic, what in links if mac or url not in ('/backup', '/devices', '/settings') %}<a href="{{ url }}">{{ ui.icon(ic) }}<span><strong>{{ name }}</strong><small>{{ what }}</small></span></a>{% endfor %}</div></section>{% endfor %}{% endblock %}

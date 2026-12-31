@@ -8,11 +8,11 @@ from . import ledger, reports, suggest
 # key: (what the user can choose, what the model picks, what the model is told about it, page with more)
 TOPICS = {
     "spent": ("Money spent", "Spending", "how much was spent, paid or cost, in total or on one thing such as food, rent, fuel, doctors or a trip", "/spending"),
-    "earned": ("Money earned", "Income", "money that came in: earnings, salary received, interest, dividends, clients", "/"),
-    "left": ("Money left over", "Savings", "how much was saved or left over", "/"),
+    "earned": ("Money earned", "Income", "money that came in: earnings, salary received, interest, dividends, clients", "/overview"),
+    "left": ("Money left over", "Savings", "how much was saved or left over", "/overview"),
     "biggest": ("Largest payments", "Largest payments", "the biggest, top or most expensive payments", "/transactions"),
     "balance": ("Bank balances", "Bank balance", "how much money is in the bank or an account now", "/net-worth"),
-    "bills": ("Card bills to pay", "Card bills", "credit card bills that are due, and when", "/"),
+    "bills": ("Card bills to pay", "Card bills", "credit card bills that are due, and when", "/overview"),
     "invested": ("Money invested", "Money invested", "how much was put into mutual funds, SIP, shares or gold", "/investments"),
     "tax": ("Tax paid", "Tax paid", "income tax, advance tax or TDS that was already paid", "/tax"),
     "charges": ("Bank and card charges", "Bank charges", "fees taken by banks and cards: forex, late, annual and ATM fees", "/charges"),

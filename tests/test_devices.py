@@ -89,7 +89,7 @@ def test_person_sees_only_their_own(app):
     for p in pages:
         r = d.get(p)
         assert r.status_code == 200, p
-        for secret in ["secret snack", "Digital Services", "HUF", "Needs attention", *theirs]:
+        for secret in ["secret snack", "Digital Services", "HUF", "To do", *theirs]:
             assert secret not in r.text.replace("+", " "), (p, secret)
     assert "Kavya tea" in d.get("/cash?m=2026-11").text and "Kotak" in d.get("/transactions?m=all").text
     for t in c.execute("SELECT id, owner, receipt FROM v").fetchall():
@@ -104,7 +104,7 @@ def test_person_is_refused_everything_else(app):
     for m, p in every_path(app):
         if m == "GET" and p not in allowed and not re.match(r"/(tx|receipt|import|statements)/", p):
             assert d.get(p).status_code == 403, p
-    for p in ("/tx/1", "/people", "/business", "/attention", "/backup", "/restore", "/cash/1/move", "/accounts/1/limit", "/dues/3/paid", "/devices/access", "/settings/email", "/rules/1/delete"):
+    for p in ("/tx/1", "/overview", "/more", "/people", "/business", "/attention", "/backup", "/restore", "/cash/1/move", "/accounts/1/limit", "/dues/3/paid", "/devices/access", "/settings/email", "/rules/1/delete"):
         assert d.post(p, data={}).status_code == 403, p
 
 
@@ -146,7 +146,7 @@ def test_moved_cash_does_not_name_the_other_account(app):
 
 def test_admin_device(app):
     d = paired(app, "admin")
-    for p in ("/", "/people", "/attention", "/business", "/charges"):
+    for p in ("/", "/overview", "/more", "/people", "/attention", "/business", "/charges"):
         assert d.get(p).status_code == 200
     assert "/backup" not in d.get("/").text
     for p in ("/backup", "/settings", "/devices", "/devices/qr.png", "/setup", "/unlock"):

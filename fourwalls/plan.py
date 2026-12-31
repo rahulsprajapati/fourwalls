@@ -122,16 +122,17 @@ def _full_months(c, owner, today):
     for s in c.execute("SELECT s.account_id, s.start, s.end FROM statements s WHERE s.start IS NOT NULL AND s.end IS NOT NULL").fetchall():
         a, b = date.fromisoformat(s["start"]), date.fromisoformat(s["end"])
         days.setdefault(s["account_id"], set()).update((a + timedelta(days=i)).isoformat() for i in range((b - a).days + 1))
-    held = [days[a["id"]] for a in reports.accounts(c) if a["id"] in days and a["type"] != "deel" and (not owner or owner in (a["owner"], a["root"]))]
+    closed = reports.closed(c)
+    held = [(days[a["id"]], closed.get(a["id"], "9999")) for a in reports.accounts(c) if a["id"] in days and a["type"] != "deel" and (not owner or owner in (a["owner"], a["root"]))]
     if not held:
         return [], True
     # Some statements only give the dates of their first and last payment, so a few days may be uncovered
     gaps = lambda m, seen: sum(d not in seen for d in reports._periods(*reports.month_range(m), "day"))
-    months = [m for m in reports._periods(min(map(min, held)), max(map(max, held)), "month") if m < today.isoformat()[:7]]
-    whole = [m for m in months if all(gaps(m, x) <= 7 for x in held)]
+    months = [m for m in reports._periods(min(min(x) for x, _ in held), max(max(x) for x, _ in held), "month") if m < today.isoformat()[:7]]
+    whole = [m for m in months if all(gaps(m, x) <= 7 for x, end in held if m <= end[:7])]
     if len(whole) >= 3 or whole and whole == months:
         return whole[-12:], True
-    some = [m for m in months if any(gaps(m, x) <= 7 for x in held)]
+    some = [m for m in months if any(gaps(m, x) <= 7 for x, _ in held)]
     return some[-12:], False
 
 
