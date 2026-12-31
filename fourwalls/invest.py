@@ -50,7 +50,7 @@ def _key(cell):
 
 def _tables(doc):
     trades, held = _blank("trades", "Zerodha"), _blank("holdings", "Zerodha")
-    seen, unsure = set(), []
+    seen, unsure, unread = set(), [], 0
     for grid in doc.candidates:
         keys = None
         for r in grid:
@@ -65,11 +65,13 @@ def _tables(doc):
                 if not name:
                     continue
                 if book:
+                    real = d["tradetype"].lower() in ("buy", "sell")  # a note or total under the table is not a trade
+                    if real and d.get("segment", "EQ").upper() not in ("EQ", "MF"):
+                        trades["skipped"] += 1  # futures and options are business income, not investments
+                        continue
                     day, qty, price = parse_date(d["tradedate"])[0], units(d["quantity"]), units(d["price"])
                     if not day or not qty or price is None:
-                        continue
-                    if d.get("segment", "EQ").upper() not in ("EQ", "MF"):
-                        trades["skipped"] += 1  # futures and options are business income, not investments
+                        unread += real
                         continue
                     side = -1 if d["tradetype"].lower().startswith("s") else 1
                     trades["trades"].append({"folio": "", "name": name, "isin": isin, "asset": asset(isin, name), "date": day.isoformat(), "qty": side * qty,
@@ -91,6 +93,8 @@ def _tables(doc):
                         held["positions"].append({"folio": "", "name": name, "isin": isin, "asset": asset(isin, name), "qty": qty, "cost": worth(avg), "value": worth(last), "opening": None})
     if trades["trades"]:
         days = [t["date"] for t in trades["trades"]]
+        if unread:
+            trades["problem"] = f"{unread} {'trade' if unread == 1 else 'trades'} in this file could not be read and {'is' if unread == 1 else 'are'} left out, because the date, quantity or price is not clear. Profit can be wrong without them."
         return {**trades, "start": min(days), "end": max(days), "as_of": max(days)}
     if held["positions"]:
         on = re.search(r"\bas (?:on|of)\s*:?\s*(\S+(?: \w+ \d{4})?)", doc.text, re.I)
@@ -161,6 +165,11 @@ def _cas(doc):
         out["problem"] = "The units do not add up for " + ", ".join(wrong[:5]) + "."
     out["as_of"] = out["end"] or max((p["as_of"] for p in out["positions"] if p["as_of"]), default=None)
     return out
+
+
+def is_profit_report(doc):
+    """A broker's profit and loss file. It is not read, because the tradebook has the same sales with their dates."""
+    return bool(re.search(r"\bP ?& ?L (?:statement|report)|\btax ?P ?& ?L\b|profit (?:and|&) loss", doc.text, re.I)) or any({"symbol", "buyvalue", "sellvalue"} <= {_key(x) for x in r} for g in doc.candidates for r in g)
 
 
 # ---------- saving ----------

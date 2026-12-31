@@ -180,3 +180,10 @@ def test_net_worth(c, rohan):
 
 def test_units():
     assert [units(x) for x in ("1,250.125", "(25.000)", "0.0721", "", "abc", "-3")] == [1250125000, -25 * UNIT, 72100, None, None, -3 * UNIT]
+
+
+def test_trades_that_cannot_be_read_are_reported():
+    good = "ABC,INE000A01010,2026-11-08,NSE,EQ,buy,10,100,1"
+    got = book([good, "ABC,INE000A01010,someday,NSE,EQ,sell,5,100,2", "ABC,INE000A01010,2026-11-09,NSE,EQ,sell,?,100,3", "NIFTY,,someday,NFO,FO,buy,5,100,4", "Total,,,,,,,,"])
+    assert len(got["trades"]) == 1 and got["problem"].startswith("2 trades") and got["skipped"] == 1
+    assert book([good])["problem"] == ""
