@@ -4,7 +4,7 @@ import openpyxl
 import pytest
 
 from conftest import S, put
-from fourwalls import invest, ledger, readers
+from fourwalls import invest, ledger, readers, tax
 from fourwalls.invest import UNIT, units
 from fourwalls.readers import Doc
 
@@ -187,3 +187,34 @@ def test_trades_that_cannot_be_read_are_reported():
     got = book([good, "ABC,INE000A01010,someday,NSE,EQ,sell,5,100,2", "ABC,INE000A01010,2026-11-09,NSE,EQ,sell,?,100,3", "NIFTY,,someday,NFO,FO,buy,5,100,4", "Total,,,,,,,,"])
     assert len(got["trades"]) == 1 and got["problem"].startswith("2 trades") and got["skipped"] == 1
     assert book([good])["problem"] == ""
+
+
+@pytest.mark.parametrize("isin, name, kind", [
+    ("INF000G01010", "GOLDBEES", "metal"), ("", "GOLDBEES", "metal"), ("", "HDFCGOLD", "metal"), ("", "SETFGOLD", "metal"), ("", "GOLD1", "metal"), ("", "SILVERBEES", "metal"), ("", "SGBAUG28V", "metal"),
+    ("INF000G01028", "EXAMPLE GOLD EXCHANGE TRADED FUND", "metal"), ("INF000G01036", "EXAMPLE GOLD ETF FUND OF FUND - DIRECT PLAN", "mf"), ("", "EXAMPLE GOLD FUND - GROWTH", "mf"),
+    ("INE000G01010", "SKYGOLD", "stock"), ("", "SKYGOLD", "stock"), ("", "GOLDIAM", "stock"), ("INF000N01010", "NIFTYBEES", "stock")])
+def test_what_counts_as_gold(isin, name, kind):
+    assert invest.asset(isin, name) == kind
+
+
+def test_gold_etf_is_kept_apart_from_digital_gold(c, rohan):
+    save(c, book(["NEWGOLD,INF000G01010,2025-01-10,NSE,EQ,buy,10,100,1", "NEWGOLD,INF000G01010,2026-05-10,NSE,EQ,sell,4,150,2", "NEWGOLD,INF000G01010,2026-05-11,NSE,EQ,buy,2,100,3", "NEWGOLD,INF000G01010,2026-05-11,NSE,EQ,sell,2,110,4"]), rohan, "t")
+    c.execute("UPDATE trades SET asset='gold'")  # as an earlier version saved it
+    invest.add_gold(c, rohan, "2025-01-10", "1", 9000_00)
+    invest.add_gold(c, rohan, "2026-05-10", "0.5", 5000_00, sell=True)
+    got = {(s["asset"], s["term"], tax._bucket(s)) for s in invest.gains(c)[0]}
+    assert got == {("metal", "long", "lt_other"), ("metal", "day", "day"), ("gold", "short", "st_other")}  # 12 months for the ETF, 24 for digital gold
+    kite = {"folio": "", "name": "NEWGOLD", "isin": "", "asset": "stock", "qty": 6 * UNIT, "cost": 60000, "value": 90000, "opening": None}  # this file has no ISIN
+    save(c, {**invest._blank("holdings", "Zerodha"), "positions": [kite]}, rohan, "h", "2026-06-01")
+    held = invest.holdings(c, 14000_00, "2026-06-01")
+    assert [(p["asset"], p["qty"], p["value"]) for p in held] == [("metal", 6 * UNIT, 90000), ("gold", UNIT // 2, 7000_00)] and invest.problems(c) == []
+
+
+def test_gold_fund_is_not_an_equity_fund():
+    s = dict(asset="mf", name="Example Gold ETF Fund of Fund", bought="2024-05-01", date="2026-06-01")
+    assert tax._bucket({**s, "term": "long"}) == "lt_other" and tax._bucket({**s, "term": "short"}) == "st_other"
+
+
+def test_only_digital_gold_asks_for_grams():
+    kind = lambda d: ledger.classify(d, -1000, "savings")[1]
+    assert (kind("UPI-TICKERTAPE GOLD SIP"), kind("ACH D- EXAMPLE GOLD ETF"), kind("ACH D- EXAMPLE GOLD FUND SIP")) == ("Gold", "Stocks", "Mutual fund / SIP")

@@ -1299,7 +1299,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         value = sum(p["value"] or 0 for p in held)
         return page(request, "investments.html", whole=(value, "everything held now") if value > 0 else None, held=held, sales=shown, years=years, year=year, who=who, owners=ledger.owners(c), ASSETS=invest.ASSETS, TERMS=invest.TERMS,
                     by_term=[(k, sum(s["gain"] for s in shown if s["term"] == k)) for k in ("long", "short", "day") if any(s["term"] == k for s in shown)],
-                    split=[(k, v) for k in invest.ASSETS if (v := sum(p["value"] or 0 for p in held if p["asset"] == k))], value=value,
+                    split=[(k, v) for k in invest.ASSETS if (v := sum(p["value"] or 0 for p in held if {"metal": "stock"}.get(p["asset"], p["asset"]) == k))], value=value,
                     cost=sum(p["cost"] for p in known), gain=sum(p["gain"] for p in known), partial=len(known) < len(held), sips=plans, monthly=sum(s["amount"] for s in plans if s["state"] not in ("ended", "missed")),
                     gold=[t for t in invest.gold_waiting(c) if not who or who in (t["owner"], t["root"])], gold_price=store.get("gold_price"), gold_on=store.get("gold_on"), today=date.today().isoformat(),
                     put_in=c.execute(f"SELECT category, -SUM(amount) FROM v WHERE kind='investment' AND date BETWEEN ? AND ?{sql} GROUP BY 1 ORDER BY 2 DESC", (start, end, *args)).fetchall(),

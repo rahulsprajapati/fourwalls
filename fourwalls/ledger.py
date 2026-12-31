@@ -31,6 +31,8 @@ OUT = [
     (r"CARD BILL|^CC \d|CREDIT CARD|CRED\.CLUB|\bCRED\b|ONECARD|SCAPIA|SBI ?CARDS?\b", "transfer", "Card bill payment"),
     (r"OWNER TRANSFER|\bSELF\b|DRAWINGS|OWN A/?C", "transfer", "Own transfer"),
     (r"\bEMI\b|\bLOAN\b|HOUSING ?(FIN|LN\b)|HOME ?FIN|\bHFL\b", "expense", "Loan / EMI"),  # before gold and LIC: a gold loan is not gold
+    (r"GOLD ?(ETF|BEES)|\bETF\b.*GOLD", "investment", "Stocks"),  # "Gold" is digital gold, whose grams are asked for
+    (r"GOLD (SAVINGS )?FUND|MUTUAL FUND.*GOLD", "investment", "Mutual fund / SIP"),
     (r"GOLD", "investment", "Gold"),
     (r"MUTUAL FUND|\bSIP\b|\bMF\b|TICKERTAPE|INDIAN CLEARING|\bICCL\b|BSE STAR", "investment", "Mutual fund / SIP"),
     (r"ZERODHA|GROWW|UPSTOX", "investment", "Stocks"),

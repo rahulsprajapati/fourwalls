@@ -10,10 +10,14 @@ from . import reports
 from .parse import parse_date, rupees, to_paise
 
 UNIT = 1_000_000
-ASSETS = {"stock": "Stocks and ETFs", "mf": "Mutual funds", "gold": "Gold", "other": "Other"}
+# "metal" is bought and shown with shares but taxed differently. "gold" is only digital gold, typed in by hand.
+ASSETS = {"stock": "Stocks and ETFs", "metal": "Gold or silver ETF, or gold bond", "mf": "Mutual funds", "gold": "Digital gold", "other": "Other"}
 TERMS = {"long": "Long term", "short": "Short term", "day": "Same day", "": "Not known"}
-# shortcut: every fund is treated as an equity fund (12 months). Debt funds have other rules, to be set per fund in the tax stage.
-MONTHS_FOR_LONG = {"stock": 12, "mf": 12, "gold": 24, "other": 24}
+# shortcut: every fund is treated as an equity fund (12 months), except gold and silver funds. Debt funds have other rules, in tax.py.
+MONTHS_FOR_LONG = {"stock": 12, "metal": 12, "mf": 12, "gold": 24, "other": 24}
+METAL_FUND = r"\b(GOLD|SILVER)\b"
+# shortcut: a file without ISINs shows only the trading symbol, so the known ETFs are listed. SKYGOLD and GOLDIAM are companies. Add new ETFs here.
+METAL_ETF = r"(GOLD|SILVER) ?(BEES|I?ETF|CASE|SHARE|ADD|HALF|1$)|^(SETF|HDFC|AXIS|KOTAK|LICMF|BSL|ABSL|Q|IDBI|IVZIN|TATA|E|UNION|GROWW|UTI|MO)(GOLD|SILVER)"
 
 
 def units(text):
@@ -26,8 +30,9 @@ def units(text):
 
 def asset(isin, name):
     n = name.upper()
-    if n.startswith("SGB") or isin.startswith("INF") and "GOLD" in n or re.search(r"GOLD ?(BEES|ETF)", n):
-        return "gold"
+    fund = re.search(r"\b(FUND OF|FOF|GROWTH|DIRECT|IDCW|SAVINGS)\b", n) or re.search(r"\bFUND\b", n) and not re.search(r"\bETF\b|EXCHANGE TRADED", n)
+    if not isin.startswith("INE") and not fund and (n.startswith("SGB") or isin.startswith("INF") and re.search("GOLD|SILVER", n) or re.search(METAL_ETF, n)):
+        return "metal"
     if (isin.startswith("INF") or not isin) and re.search(r"\b(FUND|GROWTH|DIRECT|IDCW)\b", n):
         return "mf"
     return "stock"
@@ -217,12 +222,26 @@ def add_gold(c, entity, day, grams, amount, sell=False):
 _OWNER = "SELECT x.*, f.kind, f.source, f.as_of AS file_as_of, o.id AS owner, o.name AS owner_name, COALESCE(o.parent,o.id) AS root FROM {} x JOIN invest_files f ON f.id=x.file_id JOIN entities e ON e.id=f.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) AND o.staff=0"
 
 
+def _sorted_out(c, rows):
+    """Kite's files have no ISIN and Console's do, so one ETF could look like two things. The ISIN from any file is used for all, and the kind is worked out from it."""
+    isins = {}
+    for table in ("trades", "positions"):
+        for name, isin in c.execute(f"SELECT DISTINCT upper(x.name), x.isin FROM {table} x JOIN invest_files f ON f.id=x.file_id WHERE f.kind IN('trades','holdings') AND x.isin<>''"):
+            isins.setdefault(name, set()).add(isin)
+    for r in map(dict, rows):
+        if r["kind"] in ("trades", "holdings"):
+            known = isins.get(r["name"].upper(), ())
+            r["isin"] = r["isin"] or (next(iter(known)) if len(known) == 1 else "")
+            r["asset"] = asset(r["isin"], r["name"])
+        yield r
+
+
 def _trades(c):
     """Every buy and sell once. Files may overlap, so for each distinct row the file that lists it most often decides how many there are."""
     per = {}
-    for t in c.execute(_OWNER.format("trades") + " ORDER BY x.date, x.id"):
+    for t in _sorted_out(c, c.execute(_OWNER.format("trades") + " ORDER BY x.date, x.id").fetchall()):
         k = (t["owner"], t["kind"], t["folio"], t["isin"] or t["name"].upper(), t["date"], t["qty"], t["amount"], t["ref"])
-        per.setdefault(k, {}).setdefault(t["file_id"], []).append(dict(t))
+        per.setdefault(k, {}).setdefault(t["file_id"], []).append(t)
     rows = [t for files in per.values() for t in max(files.values(), key=len)]
     return sorted(rows, key=lambda t: (t["date"], t["id"]))
 
@@ -265,7 +284,7 @@ def gains(c):
         for day in dict.fromkeys(t["date"] for t in ts):
             today = [t for t in ts if t["date"] == day]
             buys = [{"qty": t["qty"], "cost": t["amount"], "date": day} for t in today if t["qty"] > 0]
-            if today[0]["asset"] != "stock":
+            if today[0]["asset"] not in ("stock", "metal"):
                 have, buys = have + buys, []
             for t in today:
                 if t["qty"] > 0:
@@ -275,7 +294,7 @@ def gains(c):
                 sold += [("day", *x) for x in _take(buys, same)] if same else []
                 for n, cost, bought in _take(have, left - same) if left > same else []:
                     # Held for more than the limit, so the first long-term day is the one after the anniversary
-                    long = bought and date.fromisoformat(day) > _later(date.fromisoformat(bought), MONTHS_FOR_LONG[t["asset"]])
+                    long = bought and date.fromisoformat(day) > _later(date.fromisoformat(bought), 24 if t["asset"] == "mf" and re.search(METAL_FUND, t["name"].upper()) else MONTHS_FOR_LONG[t["asset"]])
                     sold.append(("" if not bought else "long" if long else "short", n, cost, bought))
                 got, rest = t["amount"], left
                 for term, n, cost, bought in sold:
@@ -292,9 +311,9 @@ def holdings(c, gold_price=None, gold_on=None):
     """What each person holds now, from the newest file of each kind."""
     _, lots = gains(c)
     out, brokers = [], {}
-    for p in c.execute(_OWNER.format("positions") + " WHERE f.kind='holdings' AND f.id=(SELECT g.id FROM invest_files g JOIN entities z ON z.id=g.entity_id WHERE g.kind='holdings' AND g.source=f.source "
-                       "AND COALESCE(z.merged_into,z.id)=o.id ORDER BY g.as_of DESC, g.id DESC LIMIT 1)"):
-        out.append(dict(p))
+    for p in _sorted_out(c, c.execute(_OWNER.format("positions") + " WHERE f.kind='holdings' AND f.id=(SELECT g.id FROM invest_files g JOIN entities z ON z.id=g.entity_id WHERE g.kind='holdings' AND g.source=f.source "
+                       "AND COALESCE(z.merged_into,z.id)=o.id ORDER BY g.as_of DESC, g.id DESC LIMIT 1)").fetchall()):
+        out.append(p)
         brokers.setdefault(p["owner"], set()).add(p["isin"])
     listed = set(brokers) | {r[0] for r in c.execute("SELECT COALESCE(e.merged_into,e.id) FROM invest_files f JOIN entities e ON e.id=f.entity_id WHERE f.kind='holdings'")}
     newest = {}

@@ -168,6 +168,8 @@ def _bucket(s):
     """Which rate a sale falls under. shortcut: a fund counts as equity unless its name says debt; a hybrid fund may need its own entry."""
     if s["term"] == "day":
         return "day"
+    if s["asset"] == "mf" and re.search(invest.METAL_FUND, s["name"].upper()):
+        return "lt_other" if s["term"] == "long" else "st_other"
     if s["asset"] in ("stock", "mf") and not (s["asset"] == "mf" and re.search(DEBT, s["name"].upper())):
         return "lt" if s["term"] == "long" else "st"
     if s["asset"] == "mf":

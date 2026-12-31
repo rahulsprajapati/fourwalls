@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import PASS, S
+from fourwalls import invest, ledger
 from fourwalls.db import WrongPassphrase, verify
 from fourwalls.web import create_app
 
@@ -342,3 +343,16 @@ def test_charges_of_each_credit_card(ready):
     assert "took no charges" in ready.get(f"/charges?m=all&card={hdfc['account_id']}").text
     for bad in ("x", "999", ""):
         assert "charge by charge" not in ready.get(f"/charges?m=all&card={bad}").text
+
+
+def test_gold_etf_is_shown_with_stocks(ready):
+    c = ready.app_store.c
+    who = ledger.add_entity(c, "Asha Example", "person")
+    p = lambda name, value: {"folio": "", "name": name, "isin": "", "asset": "stock", "qty": 1_000_000, "cost": value, "value": value, "opening": None}
+    invest.save(c, {**invest._blank("holdings", "Zerodha"), "positions": [p("GOLDBEES", 100_00), p("NIFTYBEES", 300_00)]}, "h", who, "h", "2026-06-01")
+    ready.post("/investments/gold", data={"owner": who, "day": "2026-06-01", "grams": "1", "amount": "500"})
+    ready.post("/investments/gold-price", data={"price": "600"})
+    text = ready.get("/investments").text
+    where = text.split("Where it is")[1].split("</section>")[0]
+    assert "Stocks and ETFs" in where and "₹400" in where and "Digital gold" in where and "₹600" in where and "Gold or silver ETF" not in where
+    assert "Gold or silver ETF, or gold bond" in text and "their own tax rules" in text
