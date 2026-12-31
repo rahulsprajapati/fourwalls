@@ -195,6 +195,16 @@ def find_account(c, bank, last4, acct_type):
                      "WHERE a.bank=? AND a.last4=? AND a.type=?", (bank, last4, acct_type)).fetchone()
 
 
+def belongs(c, st, only=None):
+    """The saved account a statement surely belongs to: the same bank and last digits, and no sign of another holder. None if there is any doubt."""
+    found = c.execute("SELECT a.*, COALESCE(e.merged_into,e.id) AS owner FROM accounts a JOIN entities e ON e.id=a.entity_id WHERE a.bank=? AND a.last4=? AND a.type IN (?,?)",
+                      (st.bank, st.last4, *(("card", "card") if st.kind == "card" else ("savings", "current")))).fetchall() if st.last4 else []
+    if len(found) != 1 or only not in (None, found[0]["owner"]):
+        return None
+    before = {norm(r[0]) for r in c.execute("SELECT holder FROM statements WHERE account_id=?", (found[0]["id"],))}
+    return found[0] if not norm(st.holder) or norm(st.holder) in before or match_owner(c, st.holder)[0] == found[0]["owner"] else None
+
+
 def _account(c, entity, bank, acct_type, last4=""):
     r = c.execute("SELECT a.id FROM accounts a JOIN entities e ON e.id=a.entity_id WHERE COALESCE(e.merged_into,e.id)=? AND bank=? AND type=? AND last4=?",
                   (entity, bank, acct_type, last4)).fetchone()

@@ -133,7 +133,7 @@ def test_saved_file_passwords_stay_on_the_mac(app):
     raw = (S / "07_sbi_credit_card.pdf").read_bytes() + b"\n"
     up = app.state.mac.post("/import", files={"files": ("sbi.pdf", raw)}).url.path
     app.state.mac.post(up + "/password", data={"password": "sample123", "remember": "on"})
-    assert "File password" in paired(app, app.state.ids["kavya"]).post("/import", files={"files": ("sbi.pdf", raw)}).text
+    assert "File password" in paired(app, app.state.ids["kavya"]).post("/import", files={"files": ("sbi.pdf", raw + b"\n")}).text
 
 
 def test_moved_cash_does_not_name_the_other_account(app):

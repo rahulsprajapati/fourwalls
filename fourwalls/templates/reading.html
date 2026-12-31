@@ -1,3 +1,3 @@
 {% extends "base.html" %}{% block title %}Reading files: Fourwalls{% endblock %}
 {% block head %}<meta http-equiv="refresh" content="0;url=/import/reading?of={{ of }}&amp;next=1">{% endblock %}
-{% block main %}<h1>Reading your files</h1><p class="lead" id="now">File {{ n + 1 }} of {{ of }}: {{ file }}</p><progress value="{{ n }}" max="{{ of }}" aria-labelledby="now"></progress><p class="hint">Scans and long PDFs take longer. Nothing is saved until you check each file.</p>{% endblock %}
+{% block main %}<h1>Reading your files</h1><p class="lead" id="now">File {{ n + 1 }} of {{ of }}: {{ file }}</p><progress value="{{ n }}" max="{{ of }}" aria-labelledby="now"></progress><p class="hint">Scans and long PDFs take longer. Files that add up and belong to an account you already have are added by themselves. You are asked about the others.</p>{% endblock %}

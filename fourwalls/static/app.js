@@ -9,6 +9,10 @@ document.querySelectorAll('[data-new]').forEach(s => {
   const box = s.closest('fieldset').querySelector('.newowner'), show = () => { box.hidden = s.value !== 'new'; };
   s.addEventListener('change', show); show();
 });
+document.querySelectorAll('[data-kind]').forEach(s => {
+  const box = s.closest('fieldset').querySelector('.ofbiz'), show = () => { box.hidden = s.value !== 'business'; };
+  s.addEventListener('change', show); show();
+});
 document.querySelectorAll('[data-drop]').forEach(d => {
   const input = d.querySelector('input[type=file]');
   ['dragover', 'dragleave', 'drop'].forEach(n => d.addEventListener(n, e => { e.preventDefault(); d.classList.toggle('on', n === 'dragover'); }));

@@ -117,6 +117,7 @@ class Keys:
 def create_app(folder, token=None, port=8484, lan_port=None):
     store, keys, token = Store(folder), Keys(folder), token or secrets.token_urlsafe(32)
     pending = {}  # uploads being reviewed; held in memory only
+    lately = {}  # {who uploaded: {statement: transactions that were already there}} since the last upload; held in memory only
     ideas = {}  # category suggestions waiting for a yes; held in memory only
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     lan_port, pairing = lan_port or port + 1, net.Pairing()
@@ -405,6 +406,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         except WrongPassphrase:
             raise ValueError("The passphrase does not open this backup, or the file is not a Fourwalls backup. Nothing was changed.")
         pending.clear()
+        lately.clear()
         ideas.clear()
         await sync_lan()
         if remember or keys.get("passphrase"):
@@ -461,7 +463,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         """Works out what an upload is. Leaves it asking for a password or columns if needed."""
         up.update(state="", st=None, deel=None, inv=None, message="", mapped=False)
         doc = None
-        for p in [up.get("password"), None, *([] if up["by"] else keys.files())]:  # saved passwords could open someone else's file
+        for p in [up.get("password"), up.get("also"), None, *([] if up["by"] else keys.files())]:  # saved passwords could open someone else's file
             try:
                 doc = readers.read(up["raw"], up["name"], p)
                 up["opened"] = p
@@ -497,15 +499,49 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             if not up["st"] and not any(parse_date(c)[0] for g in doc.candidates for r in g for c in r):
                 up.update(state="error", message="No transactions with dates were found in this file.")
 
+    def keep(up, owner):
+        """Saves a statement that was read, and the template drawn for it."""
+        st, c = up["st"], store.c
+        _, hidden = ledger.save(c, st, owner, up["digest"])
+        if up.get("mapped"):
+            c.execute("INSERT OR REPLACE INTO layouts VALUES(?,?)", (template.key(up["doc"], st.template), json.dumps({**st.template, "bank": st.bank, "kind": st.kind})))
+            c.commit()
+        note(up, hidden)
+
+    def note(up, hidden):
+        lately.setdefault(up["by"], {})[store.c.execute("SELECT id FROM statements WHERE hash=?", (up["digest"],)).fetchone()[0]] = hidden
+
+    def settle(key):
+        """Saves a waiting file without a question, if it adds up and its account is known beyond doubt."""
+        up = pending[key]
+        st = up["st"]
+        if up["state"] != "ready" or up["mapped"] or st.status != "ok" or st.ocr or not (st.start and st.end) or not (acc := ledger.belongs(store.c, st, up["by"])):
+            return
+        st.kind = acc["type"]  # savings and current look alike, so the user's earlier answer counts
+        try:
+            keep(up, acc["owner"])
+            del pending[key]
+        except ValueError as e:  # the same file twice in one upload
+            up.update(state="error", message=str(e))
+
+    def onward(by, key=None):
+        """The next page after an answer: files to read again, then this file, then the next question."""
+        left = waiting(by)
+        if any(up["state"] == "reading" for up in left.values()):
+            return go("/import/reading")
+        key = key if key in left else next((k for k, up in left.items() if up["state"] != "error"), None)
+        return go(f"/import/{key}" if key else "/import")
+
     @app.get("/import")
-    async def imports(request: Request, saved: str = "", hidden: str = "", account: str = "", check: str = ""):
+    async def imports(request: Request, account: str = "", check: str = ""):
         only = request.state.only
         done = store.c.execute("SELECT s.*, a.bank, a.type, a.last4, o.name AS owner_name, o.staff, (SELECT count(*) FROM tx WHERE statement_id=s.id) + (SELECT count(*) FROM deel WHERE statement_id=s.id) AS n "
                                "FROM statements s JOIN accounts a ON a.id=s.account_id JOIN entities e ON e.id=a.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) WHERE ? IN (0, o.id) ORDER BY s.id DESC", (only or 0,)).fetchall()
         mine = [] if only else [(r[0], json.loads(r[1])) for r in store.c.execute("SELECT signature, roles FROM layouts WHERE signature LIKE 'pdf:%' ORDER BY signature")]
         kept = {s["account_id"]: s for s in done}
         shown = [s for s in done if number(account) in (None, s["account_id"]) and check in ("", s["status"])]
-        return page(request, "import.html", pending=waiting(only), done=shown, n_done=len(done), accounts=sorted(kept.values(), key=lambda s: (s["owner_name"], s["bank"], s["last4"])), account=number(account), check=check, saved=number(saved), hidden=number(hidden), templates=mine)
+        return page(request, "import.html", pending=waiting(only), done=shown, n_done=len(done), accounts=sorted(kept.values(), key=lambda s: (s["owner_name"], s["bank"], s["last4"])), account=number(account), check=check, templates=mine,
+                    fresh=(fresh := [s for s in done if s["id"] in lately.get(only, {})]), hidden=sum(lately[only][s["id"]] for s in fresh), gaps=[a for a in reports.missing(store.c) if a["id"] in {s["account_id"] for s in fresh}])
 
     @app.post("/templates/delete")
     async def forget_template(key: str = Form()):
@@ -518,31 +554,36 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         files, last = [f for f in files if f.filename], None
         if len(files) > MAX_WAITING:
             raise ValueError(f"Choose up to {MAX_WAITING} files at a time.")
+        lately.pop(request.state.only, None)
         for f in files:
             raw = await f.read(readers.MAX_BYTES + 1)
             up = {"raw": raw, "name": Path(f.filename).name[:120], "digest": hashlib.sha256(raw).hexdigest(), "st": None, "by": request.state.only}
             if store.c.execute("SELECT 1 FROM statements WHERE hash=? UNION SELECT 1 FROM invest_files WHERE hash=?", (up["digest"],) * 2).fetchone():
                 up.update(state="error", message="This exact file has already been imported.")
-            elif len(files) > 1:
-                up["state"] = "reading"  # one at a time by the page below, which shows how far it is
             else:
-                look(up)
+                up["state"] = "reading"  # several are read one at a time by the page below, which shows how far it is
             last = secrets.token_hex(8)
             pending[last] = up
             while len(pending) > MAX_WAITING:
                 pending.pop(next(iter(pending)))
-        return go(f"/import/{last}") if len(files) == 1 else go("/import/reading")
+        if len(files) == 1 and pending[last]["state"] == "reading":
+            read_one(last)
+        return go(f"/import/{last}" if last in pending else "/import") if len(files) == 1 else go("/import/reading")
+
+    def read_one(key):
+        up = pending[key]
+        up.update(state="error", message="This file could not be read.")  # stays if reading it fails, so the rest can go on
+        look(up)
+        settle(key)
 
     @app.get("/import/reading")  # before /import/{key}
     async def reading(request: Request, of: str = "", next: str = ""):
         """Each visit reads one file and shows how many are done; the page then asks for the next by itself."""
-        left = [up for up in waiting(request.state.only).values() if up["state"] == "reading"]
+        left = [(key, up["name"]) for key, up in waiting(request.state.only).items() if up["state"] == "reading"]
         of = max(number(of) or 0, len(left))
         if next and left:
-            up = left.pop(0)
-            up.update(state="error", message="This file could not be read.")  # stays if reading it fails, so the rest can go on
-            look(up)
-        return page(request, "reading.html", n=of - len(left), of=of, file=left[0]["name"]) if left else go("/import")
+            read_one(left.pop(0)[0])
+        return page(request, "reading.html", n=of - len(left), of=of, file=left[0][1]) if left else go("/import")
 
     def held(request, key):
         if key not in waiting(request.state.only):
@@ -554,7 +595,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         up, c = held(request, key), store.c
         if up["state"] == "reading":
             return go("/import/reading")
-        data = dict(key=key, up=up, owners=lists(up["by"], up["state"] == "ready")["owners"], roles=ROLE_LABELS)
+        data = dict(key=key, up=up, more=sum(u["state"] != "error" for k, u in waiting(up["by"]).items() if k != key), owners=lists(up["by"], up["state"] == "ready")["owners"], roles=ROLE_LABELS)
         if up["state"] == "columns":
             grid = max(up["doc"].candidates, key=lambda g: sum(any(parse_date(x)[0] for x in r) for r in g))
             first = next(i for i, r in enumerate(grid) if any(parse_date(x)[0] for x in r))
@@ -572,7 +613,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                 moved = sum(r.amount for r in st.rows)
                 near_enough = before[0] is not None and reports.follows(before[1], st.start.isoformat())
                 data.update(no_balance=True, moved=moved, before=before if near_enough else None)
-            data.update(st=st, known=known["owner"] if known else exact, near=[] if known else near, guess=ledger.guess_kind(st.holder, st.kind))
+            data.update(st=st, sure=ledger.belongs(c, st, up["by"]), saved_as=known, known=known["owner"] if known else exact, near=[] if known else near, guess=ledger.guess_kind(st.holder, st.kind))
         return page(request, "review.html", **data)
 
     @app.post("/import/{key}/password")
@@ -582,7 +623,12 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         look(up)
         if up["state"] != "password" and remember and not up["by"]:
             keys.set("file passwords", json.dumps(list(dict.fromkeys([password, *keys.files()]))[:30]))
-        return go(f"/import/{key}")
+        if up["state"] != "password":
+            settle(key)
+            for other in waiting(up["by"]).values():  # one password often opens every file from a bank
+                if other["state"] == "password":
+                    other.update(state="reading", also=password)
+        return onward(up["by"], key)
 
     @app.post("/import/{key}/columns")
     async def columns(request: Request, key: str):
@@ -713,13 +759,14 @@ def create_app(folder, token=None, port=8484, lan_port=None):
     async def save(request: Request, key: str):
         up, form = held(request, key), await request.form()
         if up["state"] == "deel":
-            new, hidden = ledger.save_deel(store.c, up["deel"], up["name"], owner_from(form, up["by"]), up["digest"])
+            _, hidden = ledger.save_deel(store.c, up["deel"], up["name"], owner_from(form, up["by"]), up["digest"])
+            note(up, hidden)
         elif up["state"] == "invest":
             if up["inv"]["problem"] and not form.get("accept"):
                 raise ValueError("Tick the box to confirm you have checked this file, or discard it.")
             invest.save(store.c, up["inv"], up["name"], owner_from(form, up["by"]), up["digest"], form.get("as_of"))
             del pending[key]
-            return go("/investments")
+            return onward(up["by"]) if waiting(up["by"]) else go("/investments")
         elif up["state"] == "ready":
             st = up["st"]
             if (st.status != "ok" or st.ocr) and not form.get("accept"):
@@ -745,14 +792,16 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                 st.closing = st.opening + moved
             if form.get("due_date"):
                 st.due_date = date.fromisoformat(form["due_date"])
-            new, hidden = ledger.save(store.c, st, owner_from(form, up["by"]), up["digest"])
-            if up.get("mapped"):
-                store.c.execute("INSERT OR REPLACE INTO layouts VALUES(?,?)", (template.key(up["doc"], st.template), json.dumps({**st.template, "bank": st.bank, "kind": st.kind})))
-                store.c.commit()
+            keep(up, owner_from(form, up["by"]))
         else:
             raise ValueError("This file is not ready to save.")
         del pending[key]
-        return go("/import", saved=new, hidden=hidden)
+        for k, other in waiting(up["by"]).items():  # this answer may settle others
+            if up.get("mapped") and other.get("doc") and not other["mapped"]:  # the new template may read them better
+                other["state"] = "reading"
+            else:
+                settle(k)
+        return onward(up["by"])
 
     @app.post("/import/{key}/discard")
     async def discard(request: Request, key: str):
@@ -1209,6 +1258,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
             await asyncio.sleep(1)
             raise ValueError("The passphrase is not right. Nothing was deleted.")
         pending.clear()
+        lately.clear()
         ideas.clear()
         pairing.now = None
         keys.forget()

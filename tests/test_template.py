@@ -359,8 +359,7 @@ def test_point_save_and_remember(ready):  # noqa: F811
     owner = {"last4": "2333", "owner": "new", "new_name": "Asha Rao", "new_kind": "person"}
     ready.post(path + "/save", data={"bank": "Test Bank", "kind": "savings", **owner})
     assert "Your PDF templates" in ready.get("/import").text
-    page = ready.get(upload(ready, "y.pdf", statement("12"))).text
-    assert "Read with your own template for Test Bank" in page and "they add up" in page
+    assert upload(ready, "y.pdf", statement("12")) == "/import" and "Added 1 file" in ready.get("/import").text  # read with the template, and the account is known
     key = re.search(r'name="key" value="([^"]+)"', ready.get("/import").text)[1]
     ready.post("/templates/delete", data={"key": key})
     assert "Your PDF templates" not in ready.get("/import").text

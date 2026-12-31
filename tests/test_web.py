@@ -296,7 +296,7 @@ def test_several_files_show_progress(ready):
         r = ready.get("/import/reading?of=3&next=1" if n == 2 else step)
         assert f"File {n} of 3: {names[n - 1]}" in r.text and f'value="{n - 1}" max="3"' in r.text
     r = ready.get("/import/reading?of=3&next=1")
-    assert r.url.path == "/import" and r.text.count("Ready to check") == 3
+    assert r.url.path == "/import" and r.text.count("Whose is it?") == 3
     r = ready.post("/import", files=[("files", (f"{n}.csv", b"x")) for n in range(41)])
     assert r.status_code == 400 and "up to 40" in r.text and len(ready.pending) == 3
 

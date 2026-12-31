@@ -131,6 +131,7 @@ uv run pytest -q -n 6
 
 - A payment counts as recurring only when it repeats at even gaps: monthly, quarterly or yearly. Bank messages are not used for this until their statement is imported.
 
+- Drop all your files at once. A statement is added without a question when it adds up, is not a scan, and its bank, last digits and name match an account you already have. You are asked about the others one at a time, and each answer or password is used for the files that follow. "Undo" on the summary takes the whole upload back.
 - To correct a saved import, choose Fix or Recheck next to it in Import. You can change, add or remove rows and balances, and Fourwalls checks it again. It does not keep the original file, so have that open next to it.
 - Bank layouts were built from made-up samples. If a PDF is read wrongly, open it in Import, choose "Point at the data on the page" and drag over each column. The template is remembered for later statements with the same table heading. Other files ask what each column is.
 - Reminders and phone access need the Mac awake and Fourwalls running. "Start at login" in Settings keeps it running.
