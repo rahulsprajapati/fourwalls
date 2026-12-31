@@ -37,7 +37,7 @@ BUDGET = ledger.CATEGORIES[:ledger.CATEGORIES.index("Salary")]  # the ones money
 # The pages behind "More": (title, [(address, name, icon, what it is for)])
 MORE = [("Look closer", [("/overview", "Month in detail", "web", "Every person, account and month"), ("/transactions", "All payments", "strands", "Find or correct one payment"), ("/ask", "Ask", "ask", "Type a question in plain words"),
                          ("/cash", "Cash", "note", "ATM withdrawals and what you spent in cash"), ("/charges", "Bank charges", "globe", "Fees and foreign currency costs")]),
-        ("What you own and owe", [("/net-worth", "Net worth", "anchor", "Everything you own, minus what you owe"), ("/investments", "Investments", "swing", "Mutual funds, shares and gold"), ("/loans", "Loans", "house", "Home loans, business loans and EMIs"),
+        ("What you own and owe", [("/net-worth", "Net worth", "anchor", "Everything you own, minus what you owe"), ("/loans", "Loans", "house", "Home loans, business loans and EMIs"),
                                   ("/plan", "Budgets and goals", "aim", "Set limits, save for something, see regular payments")]),
         ("Tax and work", [("/tax", "Tax", "mallet", "How much tax you may owe, and when"), ("/business", "Work expenses", "case", "Costs that can lower your tax if you have a business"), ("/salaries", "People you pay", "note", "Salaries, and the tax you hold back from them (TDS)")]),
         ("Set up", [("/people", "People and accounts", "mask", "Who is in the family and what belongs to whom"), ("/messages", "Bank messages", "bubble", "Read bank texts between statements"), ("/backup", "Backup", "cocoon", "Keep a safe copy of your data"),
@@ -1285,24 +1285,27 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         return [r for r in rows if not who or who in (r["owner"], r["root"])]
 
     @app.get("/investments")
-    async def investments(request: Request, owner: str = "", fy: str = ""):
-        c, who = store.c, number(owner)
+    async def investments(request: Request, owner: str = "", fy: str = "", kind: str = ""):
+        c, who, kind = store.c, number(owner), kind if kind in invest.GROUPS else ""
+        assets, category = invest.GROUPS[kind][1:] if kind else (tuple(invest.ASSETS), "")
         held, (sales, _) = mine(current_holdings(), who), invest.gains(c)
         sales = mine(sales, who)
+        groups = invest.overview(held, sales)
+        held, sales = [p for p in held if p["asset"] in assets], [s for s in sales if s["asset"] in assets]
         years = sorted({reports.fy_start(date.fromisoformat(s["date"]))[:4] for s in sales} | {reports.fy_start(date.today())[:4]}, reverse=True)
         year = fy if fy in years else years[0]
         start, end = f"{year}-04-01", f"{int(year) + 1}-03-31"
         shown = [s for s in sales if start <= s["date"] <= end]
         sql, args = reports.scope(who)
         known = [p for p in held if p["gain"] is not None]
-        plans = mine(invest.sips(c), who)
+        plans = [s for s in mine(invest.sips(c), who) if not kind or category == ("Gold" if s["fund"] == "Digital gold" else s["category"])]
         value = sum(p["value"] or 0 for p in held)
         return page(request, "investments.html", whole=(value, "everything held now") if value > 0 else None, held=held, sales=shown, years=years, year=year, who=who, owners=ledger.owners(c), ASSETS=invest.ASSETS, TERMS=invest.TERMS,
                     by_term=[(k, sum(s["gain"] for s in shown if s["term"] == k)) for k in ("long", "short", "day") if any(s["term"] == k for s in shown)],
-                    split=[(k, v) for k in invest.ASSETS if (v := sum(p["value"] or 0 for p in held if {"metal": "stock"}.get(p["asset"], p["asset"]) == k))], value=value,
+                    kind=kind, GROUPS=invest.GROUPS, groups=[g for g in groups if kind in ("", g["key"])], value=value,
                     cost=sum(p["cost"] for p in known), gain=sum(p["gain"] for p in known), partial=len(known) < len(held), sips=plans, monthly=sum(s["amount"] for s in plans if s["state"] not in ("ended", "missed")),
                     gold=[t for t in invest.gold_waiting(c) if not who or who in (t["owner"], t["root"])], gold_price=store.get("gold_price"), gold_on=store.get("gold_on"), today=date.today().isoformat(),
-                    put_in=c.execute(f"SELECT category, -SUM(amount) FROM v WHERE kind='investment' AND date BETWEEN ? AND ?{sql} GROUP BY 1 ORDER BY 2 DESC", (start, end, *args)).fetchall(),
+                    put_in=c.execute(f"SELECT category, -SUM(amount) FROM v WHERE kind='investment' AND date BETWEEN ? AND ? AND ? IN('',category){sql} GROUP BY 1 ORDER BY 2 DESC", (start, end, category, *args)).fetchall(),
                     files=c.execute("SELECT f.*, o.name AS owner_name FROM invest_files f JOIN entities e ON e.id=f.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) WHERE f.kind<>'gold' ORDER BY f.id DESC").fetchall(),
                     grams=[t for t in reversed(invest._trades(c)) if t["kind"] == "gold" and (not who or who in (t["owner"], t["root"]))])
 

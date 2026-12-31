@@ -353,8 +353,8 @@ def test_gold_etf_is_shown_with_stocks(ready):
     ready.post("/investments/gold", data={"owner": who, "day": "2026-06-01", "grams": "1", "amount": "500"})
     ready.post("/investments/gold-price", data={"price": "600"})
     text = ready.get("/investments").text
-    where = text.split("Where it is")[1].split("</section>")[0]
-    assert "Stocks and ETFs" in where and "₹400" in where and "Digital gold" in where and "₹600" in where and "Gold or silver ETF" not in where
+    where = text.split("What you have")[1].split("</section>")[0]
+    assert "Shares and ETFs" in where and "₹400" in where and "Digital gold" in where and "₹600" in where and "Gold or silver ETF" not in where
     assert "Gold or silver ETF, or gold bond" in text and "their own tax rules" in text
 
 
@@ -368,8 +368,26 @@ def test_safegold_statement_on_the_pages(ready):
     ready.post("/investments/gold-price", data={"price": "10000"})
     page = ready.post(path + "/save", data={"owner": "1"}).text
     assert "Physical gold" in page and "1.5 g" in page and "1.51 g" in page and "SafeGold statement" in page
-    where = page.split("Where it is")[1].split("</section>")[0]
-    assert "₹15,000" in where and "₹15,100" in where
+    where = page.split("What you have")[1].split("</section>")[0]
+    assert "₹30,100" in where
     fid = ready.app_store.c.execute("SELECT id FROM invest_files WHERE kind='safegold'").fetchone()[0]
     assert "Physical gold" not in ready.post(f"/investments/files/{fid}/undo").text
     assert ready.get("/net-worth").status_code == ready.get("/tax").status_code == 200
+
+
+def test_investments_by_type(ready):
+    c = ready.app_store.c
+    who = ledger.add_entity(c, "Asha Example", "person")
+    p = lambda name, asset, cost, value: {"folio": "", "name": name, "isin": "", "asset": asset, "qty": 1_000_000, "cost": cost, "value": value, "opening": None}
+    invest.save(c, {**invest._blank("holdings", "Zerodha"), "positions": [p("ABCLTD", "stock", 1000_00, 1200_00), p("NEWCO", "stock", None, 50_00), p("EXAMPLE FUND - DIRECT PLAN", "mf", 2000_00, 1500_00)]}, "h", who, "h", "2026-06-01")
+    ready.post("/investments/gold", data={"owner": who, "day": "2026-06-01", "grams": "1", "amount": "500"})
+    rows = {g["key"]: g for g in invest.overview(invest.holdings(c), [])}
+    assert (rows["equity"]["invested"], rows["equity"]["value"], rows["equity"]["gain"], rows["equity"]["pct"], rows["equity"]["unknown"]) == (1000_00, 1250_00, 200_00, 20.0, 1)
+    assert (rows["mf"]["gain"], rows["gold"]["gain"], rows["gold"]["invested"]) == (-500_00, None, 500_00)
+    text = ready.get("/investments").text
+    assert "Loss ₹500" in text and "Profit ₹200" in text and "Loss ₹300" in text and "price of one gram</a> to see" in text  # 200 - 500 in all
+    assert 'href="/investments" aria-current=page' in text and "aria-current=page" not in text.split('href="/more"')[1].split(">")[0]
+    only = ready.get("/investments?kind=mf").text
+    assert "EXAMPLE FUND" in only and "ABCLTD" not in only and "Add gold" not in only
+    assert "Add gold" in ready.get("/investments?kind=gold").text and "ABCLTD" in ready.get("/investments?kind=nonsense").text
+    assert "₹" not in "".join(ready.post("/hide", data={"on": "1", "back": "/investments"}).text.split("What you have")[1].split("</section>")[0])

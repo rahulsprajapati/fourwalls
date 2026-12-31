@@ -36,7 +36,7 @@ button:hover,.button:hover{background:#142F78}
 table{border-collapse:collapse;width:100%;background:var(--panel)}
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
 thead th{font-size:.88rem;border-bottom:2px solid var(--ink);vertical-align:bottom}
-.n{text-align:right;white-space:nowrap}td.in{color:var(--in);font-weight:700}
+.n{text-align:right;white-space:nowrap}td.in,span.in{color:var(--in);font-weight:700}
 .nowrap{white-space:nowrap}.wrap{min-width:220px;overflow-wrap:anywhere}.scroll{overflow-x:auto}
 .group{background:var(--good-bg)}.group th,.group td{font-weight:700}.tree tr:not(.group) td:first-child{padding-left:32px}
 .panel{background:var(--panel);border:1.5px solid var(--line);border-radius:4px;padding:24px;margin:0 0 24px}

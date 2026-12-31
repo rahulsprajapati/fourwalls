@@ -12,6 +12,8 @@ from .parse import parse_date, rupees, to_paise
 UNIT = 1_000_000
 # "metal" is bought and shown with shares but taxed differently. "gold" is only digital gold, and "coin" what was delivered from it.
 ASSETS = {"stock": "Stocks and ETFs", "metal": "Gold or silver ETF, or gold bond", "mf": "Mutual funds", "gold": "Digital gold", "coin": "Physical gold", "other": "Other"}
+# The three things to compare on the Investments page: (name, kinds of asset, bank category of the money put in)
+GROUPS = {"equity": ("Shares and ETFs", ("stock", "metal", "other"), "Stocks"), "mf": ("Mutual funds", ("mf",), "Mutual fund / SIP"), "gold": ("Digital gold and coins", ("gold", "coin"), "Gold")}
 TERMS = {"long": "Long term", "short": "Short term", "day": "Same day", "": "Not known"}
 # shortcut: every fund is treated as an equity fund (12 months), except gold and silver funds. Debt funds have other rules, in tax.py.
 MONTHS_FOR_LONG = {"stock": 12, "metal": 12, "mf": 12, "gold": 24, "coin": 24, "other": 24}
@@ -388,6 +390,20 @@ def holdings(c, gold_price=None, gold_on=None):
         p["gain"] = None if p["value"] is None or p["cost"] is None else p["value"] - p["cost"]
         p["pct"] = round(100 * p["gain"] / p["cost"], 1) if p["gain"] is not None and p["cost"] else None
     return sorted(out, key=lambda p: (p["root"], p["owner"], list(ASSETS).index(p["asset"]), -(p["value"] or 0)))
+
+
+def overview(held, sales):
+    """One row for each group that is owned or was sold. `gain` counts only holdings with a known cost and value, and `unknown` says how many have not."""
+    out = []
+    for key, (name, assets, _) in GROUPS.items():
+        now, sold = [p for p in held if p["asset"] in assets], [s for s in sales if s["asset"] in assets]
+        if not now and not sold:
+            continue
+        both = [p for p in now if p["gain"] is not None]
+        cost, gain = sum(p["cost"] for p in both), sum(p["gain"] for p in both)
+        out.append({"key": key, "name": name, "invested": sum(p["cost"] or 0 for p in now), "value": sum(p["value"] or 0 for p in now), "gain": gain if both else None, "pct": 100 * gain / cost if cost else None,
+                    "unknown": len(now) - len(both), "sold": sum(s["gain"] or 0 for s in sold) if sold else None, "unsold": sum(s["gain"] is None for s in sold)})
+    return out
 
 
 def problems(c):
