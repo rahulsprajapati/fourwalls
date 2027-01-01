@@ -32,7 +32,7 @@ Import these the same way as bank statements:
 - Zerodha tradebook, all years, for gains and how long you held each share.
 - Detailed mutual fund statement (CAMS or KFintech PDF) for funds held outside Zerodha.
 
-Values are as of each file's date. Fourwalls never looks up prices online. Gold and silver ETFs from Zerodha are shown with stocks but taxed by their own rules. SafeGold statements, one for each year, add digital gold (also from Tickertape) and coins delivered from it. Type in the price of a gram, and the grams for other gold apps. Add PPF, EPF, deposits, property and loans by hand on the Net worth page.
+Values are as of each file's date. Fourwalls does not look up share or fund prices online. Only the button "Get today's rate from Tickertape" goes online: it asks Tickertape for the selling rate of gold, with nothing about you in the request. Gold and silver ETFs from Zerodha are shown with stocks but taxed by their own rules. SafeGold statements, one for each year, add digital gold (also from Tickertape) and coins delivered from it. Type in the price of a gram, and the grams for other gold apps. Add PPF, EPF, deposits, property and loans by hand on the Net worth page.
 
 ## Tax
 
@@ -110,7 +110,7 @@ The password of `07_sbi_credit_card.pdf` is `sample123`.
 - Everything is in `data/fourwalls.db`, encrypted with your passphrase (SQLCipher).
 - Statement files are read in memory and not kept. Receipts you attach are kept inside the encrypted database.
 - The passphrase and statement passwords can be remembered in the macOS Keychain.
-- The app listens on this computer only, unless you turn on access for other devices. It makes no internet connections, unless you turn on email reminders.
+- The app listens on this computer only, unless you turn on access for other devices. It makes no internet connections, unless you turn on email reminders or press the button for the gold rate.
 - Backups are one encrypted file, written to a folder you choose.
 
 To change the passphrase, open Settings. Older backups still open only with the old one, so make a new backup afterwards.

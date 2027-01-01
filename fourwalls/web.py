@@ -18,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from starlette.formparsers import MultiPartParser
 
-from . import ask, costs, desktop, export, hide, home, invest, ledger, loans, messages, net, plan, readers, remind, reports, suggest, tax, template
+from . import ask, costs, desktop, export, goldrate, hide, home, invest, ledger, loans, messages, net, plan, readers, remind, reports, suggest, tax, template
 from .db import MIN_PASSPHRASE, Store, WrongPassphrase
 from .parse import ROLE_LABELS, empty, is_investment, parse, parse_date, parse_deel, rupees, says_empty, signature, to_paise
 
@@ -1304,7 +1304,7 @@ def create_app(folder, token=None, port=8484, lan_port=None):
                     by_term=[(k, sum(s["gain"] for s in shown if s["term"] == k)) for k in ("long", "short", "day") if any(s["term"] == k for s in shown)],
                     kind=kind, GROUPS=invest.GROUPS, groups=[g for g in groups if kind in ("", g["key"])], value=value,
                     cost=sum(p["cost"] for p in known), gain=sum(p["gain"] for p in known), partial=len(known) < len(held), sips=plans, monthly=sum(s["amount"] for s in plans if s["state"] not in ("ended", "missed")),
-                    gold=[t for t in invest.gold_waiting(c) if not who or who in (t["owner"], t["root"])], gold_price=store.get("gold_price"), gold_on=store.get("gold_on"), today=date.today().isoformat(),
+                    gold=[t for t in invest.gold_waiting(c) if not who or who in (t["owner"], t["root"])], gold_price=store.get("gold_price"), gold_from=store.get("gold_from"), gold_on=store.get("gold_on"), today=date.today().isoformat(),
                     put_in=c.execute(f"SELECT category, -SUM(amount) FROM v WHERE kind='investment' AND date BETWEEN ? AND ? AND ? IN('',category){sql} GROUP BY 1 ORDER BY 2 DESC", (start, end, category, *args)).fetchall(),
                     files=c.execute("SELECT f.*, o.name AS owner_name FROM invest_files f JOIN entities e ON e.id=f.entity_id JOIN entities o ON o.id=COALESCE(e.merged_into,e.id) WHERE f.kind<>'gold' ORDER BY f.id DESC").fetchall(),
                     grams=[t for t in reversed(invest._trades(c)) if t["kind"] == "gold" and (not who or who in (t["owner"], t["root"]))])
@@ -1325,9 +1325,18 @@ def create_app(folder, token=None, port=8484, lan_port=None):
         p = paise(price)
         if p <= 0:
             raise ValueError("Enter the price of one gram.")
+        return use_gold_price(p, "")
+
+    def use_gold_price(p, source):
         store.set("gold_price", str(p))
         store.set("gold_on", date.today().isoformat())
+        store.set("gold_from", source)
         return go("/investments")
+
+    @app.post("/investments/gold-rate")
+    async def gold_rate():
+        answer = await asyncio.to_thread(goldrate.fetch)  # before the database is used
+        return use_gold_price(goldrate.read(answer), "Tickertape")
 
     @app.post("/investments/files/{fid}/undo")
     async def drop_investments(fid: int):
